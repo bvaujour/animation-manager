@@ -121,17 +121,23 @@ class MigrationMultisiteTests(TransactionTestCase):
         avant = [("animateurs", "0115_animateur_actif")]
         apres = [("animateurs", "0116_portee_groupes_multisite")]
         executor = MigrationExecutor(connection)
-        executor.migrate(avant)
+        schema_courant = executor.loader.graph.leaf_nodes()
         try:
-            apps = executor.loader.project_state(avant).apps
-            param, _ = apps.get_model("animateurs", "ParametresStructure").objects.get_or_create(cle="principale")
-            groupe = apps.get_model("animateurs", "Groupe").objects.create(nom="AJS partagé", cle_unique="ajs partage")
+            executor.migrate(avant)
+            apps_avant = executor.loader.project_state(avant).apps
+            param, _ = apps_avant.get_model("animateurs", "ParametresStructure").objects.get_or_create(cle="principale")
+            groupe = apps_avant.get_model("animateurs", "Groupe").objects.create(nom="AJS partagé", cle_unique="ajs partage")
             ids = []
             for nom, code in (("A", "CTA"), ("B", "CTB")):
-                centre = apps.get_model("animateurs", "Centre").objects.create(nom=nom, code=code, cle_unique=nom.lower())
-                ids.append(apps.get_model("animateurs", "Evenement").objects.create(centre=centre, groupe=groupe, nom=groupe.nom).pk)
-        finally:
+                centre = apps_avant.get_model("animateurs", "Centre").objects.create(nom=nom, code=code, cle_unique=nom.lower())
+                ids.append(apps_avant.get_model("animateurs", "Evenement").objects.create(centre=centre, groupe=groupe, nom=groupe.nom).pk)
             MigrationExecutor(connection).migrate(apres)
-        self.assertTrue(ParametresStructure.objects.get(pk=param.pk).multisite)
-        self.assertEqual(Groupe.objects.get(pk=groupe.pk).portee, "PARTAGE")
-        self.assertEqual(Evenement.objects.filter(pk__in=ids, groupe_id=groupe.pk).count(), 2)
+            apps_apres = MigrationExecutor(connection).loader.project_state(apres).apps
+            ParametresStructure = apps_apres.get_model("animateurs", "ParametresStructure")
+            Groupe = apps_apres.get_model("animateurs", "Groupe")
+            Evenement = apps_apres.get_model("animateurs", "Evenement")
+            self.assertTrue(ParametresStructure.objects.get(pk=param.pk).multisite)
+            self.assertEqual(Groupe.objects.get(pk=groupe.pk).portee, "PARTAGE")
+            self.assertEqual(Evenement.objects.filter(pk__in=ids, groupe_id=groupe.pk).count(), 2)
+        finally:
+            MigrationExecutor(connection).migrate(schema_courant)

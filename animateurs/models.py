@@ -604,6 +604,19 @@ class ParametresStructure(models.Model):
         default=True,
         verbose_name="adapter automatiquement le taux CEE au changement de statut",
     )
+    REGLE_AGE_APPRENTISSAGE_MOIS_SUIVANT = "mois_suivant"
+    REGLE_AGE_APPRENTISSAGE_JOUR_ANNIVERSAIRE = "jour_anniversaire"
+    REGLE_AGE_APPRENTISSAGE_CHOICES = (
+        (REGLE_AGE_APPRENTISSAGE_MOIS_SUIVANT, "Au 1er jour du mois suivant l’anniversaire — règle légale"),
+        (REGLE_AGE_APPRENTISSAGE_JOUR_ANNIVERSAIRE, "Dès le jour de l’anniversaire — disposition plus favorable"),
+    )
+    regle_changement_tranche_age_apprentissage = models.CharField(
+        max_length=24,
+        choices=REGLE_AGE_APPRENTISSAGE_CHOICES,
+        default=REGLE_AGE_APPRENTISSAGE_MOIS_SUIVANT,
+        db_default=REGLE_AGE_APPRENTISSAGE_MOIS_SUIVANT,
+        verbose_name="application du changement de tranche d’âge apprentissage",
+    )
 
     # Référentiel d'encadrement ACM. Ces valeurs sont configurables afin de
     # garder le moteur adaptable si la réglementation ou le cadre local évolue.

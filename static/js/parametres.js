@@ -97,6 +97,11 @@ document.addEventListener("DOMContentLoaded", async () => {
         const ratesList = root.querySelector("[data-apprentice-rates-list]");
         ratesList.innerHTML = contractData.baremes_apprentissage.map((item) => `<article class="settings-reference-row"><div><strong>Année ${item.annee_execution} · ${item.age_minimum}${item.age_maximum === null ? "+" : `–${item.age_maximum}`} ans</strong><small>${escapeHtml(item.pourcentage_smic)} % · depuis le ${formatDateFr(item.date_effet)}${item.actif ? "" : " · inactive"}</small></div><button class="btn btn-ghost btn-small" data-apprentice-rate-edit="${item.id}" type="button">Modifier</button></article>`).join("") || '<p class="settings-note">Aucune grille configurée.</p>';
         ratesList.querySelectorAll("[data-apprentice-rate-edit]").forEach((button) => button.addEventListener("click", () => openSettingsForm(root.querySelector("[data-apprentice-rate-form]"), contractData.baremes_apprentissage.find((item) => Number(item.id) === Number(button.dataset.apprenticeRateEdit)))));
+        const ageRule = root.querySelector("[data-apprentice-age-rule]");
+        ageRule.innerHTML = (contractData.regles_changement_tranche_age_apprentissage || []).map(
+            (item) => `<option value="${escapeHtml(item.value)}">${escapeHtml(item.label)}</option>`
+        ).join("");
+        ageRule.value = contractData.regle_changement_tranche_age_apprentissage || "mois_suivant";
     }
 
     async function chargerContrats() {
@@ -279,6 +284,23 @@ document.addEventListener("DOMContentLoaded", async () => {
     setupContractForm("[data-contract-type-form]", "type", ["nom", "code", "mode_remuneration", "ordre", "actif", "description"]);
     setupContractForm("[data-smic-form]", "smic", ["date_effet", "montant_horaire", "montant_mensuel_35h", "source", "commentaire"]);
     setupContractForm("[data-apprentice-rate-form]", "apprentissage", ["date_effet", "annee_execution", "age_minimum", "age_maximum", "pourcentage_smic", "actif", "commentaire"]);
+    root.querySelector("[data-apprentice-age-rule]").addEventListener("change", async (event) => {
+        const select = event.currentTarget;
+        select.disabled = true;
+        try {
+            const saved = await apiFetch(root.dataset.contractSettingsUrl, {
+                method: "PATCH",
+                body: JSON.stringify({regle_changement_tranche_age_apprentissage: select.value}),
+            });
+            contractData.regle_changement_tranche_age_apprentissage = saved.regle_changement_tranche_age_apprentissage;
+            setStatus("Règle de changement de tranche enregistrée.");
+        } catch (error) {
+            select.value = contractData.regle_changement_tranche_age_apprentissage || "mois_suivant";
+            setStatus(erreurMessage(error, "Enregistrement impossible."), true);
+        } finally {
+            select.disabled = false;
+        }
+    });
 
     await charger();
 });

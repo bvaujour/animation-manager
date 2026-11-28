@@ -4,6 +4,8 @@ from pathlib import Path
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
 from django.test import Client, TestCase
 from django.urls import reverse
 
@@ -22,6 +24,21 @@ class ParametresStructureTests(TestCase):
         self.assertEqual(premier.taux_indemnite_cp_cee, Decimal("10.00"))
         self.assertEqual(premier.prime_journaliere_maximale, Decimal("7.00"))
         self.assertEqual(ParametresStructure.objects.count(), 1)
+
+    def test_modele_main_avant_0130_cree_une_structure_grace_au_defaut_sql(self):
+        """Le modèle de main ne connaît pas la colonne ajoutée par 0130."""
+        old_apps = MigrationExecutor(connection).loader.project_state(
+            [("animateurs", "0129_remove_propositiondisponibilitedate_est_disponible_and_more")]
+        ).apps
+        LegacyParametresStructure = old_apps.get_model("animateurs", "ParametresStructure")
+
+        legacy = LegacyParametresStructure.objects.create(cle="legacy")
+        legacy.nom_structure = "Structure créée par l'ancien code"
+        legacy.save()
+
+        relu = ParametresStructure.objects.get(pk=legacy.pk)
+        self.assertEqual(relu.nom_structure, "Structure créée par l'ancien code")
+        self.assertEqual(relu.regle_changement_tranche_age_apprentissage, "mois_suivant")
 
 
 class ParametresApiTests(ConnexionTestCase):

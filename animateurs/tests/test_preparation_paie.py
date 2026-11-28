@@ -10,9 +10,10 @@ from django.urls import reverse
 from django.utils import timezone
 
 from animateurs.models import (
-    Affectation, Animateur, AttributionPrime, BaremeCEE, Centre, Contrat,
-    Evenement, Formation, HistoriqueStatutAnimateur, ParticipationFormation,
-    Qualification, TypePrime,
+    ActiviteTravailComplementaire, Affectation, Animateur, AttributionPrime, BaremeApprentissage, BaremeCEE, Centre, Contrat,
+    Evenement, Formation, HistoriqueRemunerationContrat, HistoriqueStatutAnimateur, ParticipationFormation,
+    ParticipationTravailComplementaire, Qualification, TypePrime,
+    ReferenceSMIC,
 )
 from animateurs.services.contrats import situation_contractuelle_pour_date, type_contrat_pour_date
 from animateurs.services.parametres import get_parametres_structure
@@ -21,6 +22,7 @@ from animateurs.services.primes import creer_attribution_prime
 from animateurs.services.recapitulatif import generer_recapitulatif
 from animateurs.services.statuts import situation_statut_pour_date
 from animateurs.tests.base import ConnexionTestCase
+from animateurs.tests.factories import creer_periode
 
 
 DEBUT = datetime.date(2026, 7, 1)
@@ -69,6 +71,114 @@ class PreparationPaieTests(TestCase):
         recap = generer_recapitulatif(_dt(debut), _dt(fin + datetime.timedelta(days=1)))
         return enrichir_recapitulatif_paie(recap, debut, fin)["animateurs"][0]
 
+    def complement(self, type_activite="preparation", nombre_jours="1.00"):
+        activite = ActiviteTravailComplementaire.objects.create(
+            type=type_activite, intitule="Complément paie",
+            date=DEBUT if type_activite == "reunion" else None,
+        )
+        activite.periodes.add(creer_periode(debut=datetime.date(2026, 7, 6)))
+        ParticipationTravailComplementaire.objects.create(
+            activite=activite, animateur=self.animateur, nombre_jours=nombre_jours,
+        )
+        return activite
+
+    def test_preparation_seule_cee_taux_contractuel_et_cp(self):
+        self.structure.adapter_taux_cee_changement_statut = False
+        self.structure.save(update_fields=["adapter_taux_cee_changement_statut"])
+        Contrat.objects.create(
+            animateur=self.animateur, type_contrat=Contrat.TYPE_CEE,
+            date_debut=DEBUT, date_fin=FIN, taux_journalier_reference=Decimal("50.00"),
+        )
+        activite = self.complement()
+        # Deux rattachements ne créent pas deux journées rémunérées.
+        activite.periodes.add(creer_periode(debut=datetime.date(2026, 7, 13)))
+        ligne = self.preparer()
+        self.assertEqual(ligne["jours_affectation"], 0)
+        self.assertEqual(ligne["jours_preparation"], 1)
+        self.assertEqual(ligne["jours_travailles"], 1)
+        self.assertTrue(ligne["cee_applicable"])
+        self.assertEqual(ligne["base_cee"], "50.00")
+        self.assertEqual(ligne["indemnite_cp_cee"], "5.00")
+        self.assertEqual(ligne["total_brut_a_payer"], 55)
+        self.assertEqual(ligne["etat_preparation"], "pret")
+        self.assertEqual(ligne["details_cee"][0]["jours"], 1)
+        self.assertEqual(ligne["jours"], [])
+        activite.refresh_from_db()
+        self.assertIsNone(activite.date)
+
+    def test_preparation_seule_utilise_statut_et_bareme_existants(self):
+        self.historique(self.stagiaire)
+        self.bareme(self.stagiaire, "50.00")
+        self.complement(nombre_jours="0.50")
+        ligne = self.preparer()
+        self.assertTrue(ligne["cee_applicable"])
+        self.assertEqual(ligne["base_cee"], "25.00")
+        self.assertEqual(ligne["indemnite_cp_cee"], "2.50")
+        self.assertEqual(ligne["total_brut_a_payer"], 27.5)
+        self.assertEqual(ligne["details_cee"][0]["statut"], self.stagiaire.nom)
+
+    def test_affectation_et_preparation_conservent_deux_journees_cee(self):
+        self.historique(self.stagiaire)
+        self.bareme(self.stagiaire, "50.00")
+        self.affecter(DEBUT)
+        self.complement()
+        ligne = self.preparer()
+        self.assertEqual(ligne["base_cee"], "100.00")
+        self.assertEqual(ligne["total_brut_a_payer"], 110)
+
+    def test_reunion_seule_puis_affectation_meme_jour_sans_double_comptage(self):
+        self.historique(self.stagiaire)
+        self.bareme(self.stagiaire, "50.00")
+        self.complement("reunion")
+        for avec_affectation in (False, True):
+            with self.subTest(affectation=avec_affectation):
+                if avec_affectation:
+                    self.affecter(DEBUT)
+                ligne = self.preparer()
+                self.assertTrue(ligne["cee_applicable"])
+                self.assertEqual(ligne["jours_travailles"], 1)
+                self.assertEqual(ligne["base_cee"], "50.00")
+                self.assertEqual(ligne["total_brut_a_payer"], 55)
+
+    def test_preparation_seule_sans_taux_ne_peut_pas_etre_prete_a_zero(self):
+        self.structure.adapter_taux_cee_changement_statut = False
+        self.structure.save(update_fields=["adapter_taux_cee_changement_statut"])
+        contrat = Contrat.objects.create(
+            animateur=self.animateur, type_contrat=Contrat.TYPE_CEE,
+            date_debut=DEBUT, date_fin=FIN, taux_journalier_reference=Decimal("50.00"),
+        )
+        # Simuler une donnée ancienne incomplète, interdite à la création actuelle.
+        Contrat.objects.filter(pk=contrat.pk).update(taux_journalier_reference=None)
+        self.complement()
+        ligne = self.preparer()
+        self.assertTrue(ligne["cee_applicable"])
+        self.assertEqual(ligne["etat_preparation"], "incomplet")
+        self.assertIsNone(ligne["total_brut_a_payer"])
+        self.assertTrue(any(a["code"] == "taux_contractuel_manquant" for a in ligne["alertes_paie"]))
+
+    def test_preparation_sans_date_ne_choisit_pas_un_bareme_arbitraire(self):
+        self.historique(self.stagiaire)
+        self.bareme(self.stagiaire, "50.00")
+        self.bareme(self.stagiaire, "60.00", datetime.date(2026, 7, 15))
+        self.complement()
+        ligne = self.preparer()
+        self.assertTrue(ligne["cee_applicable"])
+        self.assertEqual(ligne["etat_preparation"], "incomplet")
+        self.assertIsNone(ligne["total_brut_a_payer"])
+        self.assertTrue(any(a["code"] == "preparation_non_datee_ambigue" for a in ligne["alertes_paie"]))
+
+    def test_preparation_seule_mensualisee_ne_cree_pas_de_remuneration_cee(self):
+        Contrat.objects.create(
+            animateur=self.animateur, type_contrat=Contrat.TYPE_CDD,
+            date_debut=DEBUT, date_fin=FIN, salaire_mensuel_reference=Decimal("1800.00"),
+        )
+        self.complement()
+        ligne = self.preparer()
+        self.assertFalse(ligne["cee_applicable"])
+        self.assertEqual(ligne["base_cee"], "0.00")
+        self.assertEqual(ligne["indemnite_cp_cee"], "0.00")
+        self.assertEqual(ligne["total_brut_a_payer"], 1800)
+
     def test_cee_implicite_barreme_date_cp_et_paie_jour_ignoree(self):
         self.historique(self.stagiaire)
         self.historique(self.diplome, DEBUT + datetime.timedelta(days=1))
@@ -84,6 +194,7 @@ class PreparationPaieTests(TestCase):
         self.assertFalse(Contrat.objects.exists())
         self.assertEqual(ligne["base_cee"], "100.00")
         self.assertEqual(ligne["indemnite_cp_cee"], "10.00")
+        self.assertTrue(ligne["cee_applicable"])
         self.assertEqual(ligne["total_prepare"], "110.00")
         self.assertEqual(ligne["etat_preparation"], "pret")
         self.assertTrue(any(item["code"] == "contrat_implicite" for item in ligne["alertes_paie"]))
@@ -101,7 +212,7 @@ class PreparationPaieTests(TestCase):
         ligne = self.preparer()
         self.assertTrue(any(item["code"] == "bareme_manquant" for item in ligne["alertes_paie"]))
 
-    def test_statut_incertain_calcule_mais_demande_verification(self):
+    def test_statut_incertain_reste_exploitable_sans_alerte_periodique(self):
         self.historique(self.stagiaire, incertain=True)
         self.bareme(self.stagiaire, "48.00")
         Contrat.objects.create(
@@ -111,7 +222,112 @@ class PreparationPaieTests(TestCase):
         self.affecter(DEBUT)
         ligne = self.preparer()
         self.assertEqual(ligne["base_cee"], "48.00")
-        self.assertEqual(ligne["etat_preparation"], "a_verifier")
+        self.assertEqual(ligne["etat_preparation"], "pret")
+        self.assertEqual(ligne["statut"], self.stagiaire.nom)
+        self.assertFalse(any(item["code"] == "statut_incertain" for item in ligne["alertes_paie"]))
+
+    def test_reprise_identique_a_un_historique_fiable_affiche_le_statut_sans_alerte(self):
+        self.historique(self.stagiaire, DEBUT)
+        HistoriqueStatutAnimateur.objects.create(
+            animateur=self.animateur,
+            statut=self.stagiaire,
+            date_effet=DEBUT + datetime.timedelta(days=10),
+            origine=HistoriqueStatutAnimateur.ORIGINE_REPRISE,
+            date_effet_incertaine=True,
+        )
+        self.bareme(self.stagiaire, "48.00")
+        self.affecter(DEBUT + datetime.timedelta(days=15))
+
+        ligne = self.preparer()
+
+        self.assertEqual(ligne["statut"], self.stagiaire.nom)
+        self.assertTrue(ligne["statut_fiable"])
+        self.assertFalse(any(item["code"] == "statut_incertain" for item in ligne["alertes_paie"]))
+
+    def test_reprise_apres_statut_contradictoire_change_fiabilite_sans_changer_paie_cee(self):
+        self.structure.adapter_taux_cee_changement_statut = True
+        self.structure.save(update_fields=["adapter_taux_cee_changement_statut"])
+        self.historique(self.stagiaire, DEBUT)
+        reprise = HistoriqueStatutAnimateur.objects.create(
+            animateur=self.animateur, statut=self.stagiaire,
+            date_effet=DEBUT + datetime.timedelta(days=10),
+            origine=HistoriqueStatutAnimateur.ORIGINE_REPRISE, date_effet_incertaine=True,
+        )
+        self.bareme(self.stagiaire, "50.00")
+        self.bareme(self.diplome, "60.00")
+        Contrat.objects.create(
+            animateur=self.animateur, type_contrat=Contrat.TYPE_CEE,
+            date_debut=DEBUT, date_fin=FIN, taux_journalier_reference=Decimal("70.00"),
+        )
+        self.affecter(DEBUT + datetime.timedelta(days=15))
+        avant = self.preparer()
+        self.historique(self.diplome, DEBUT + datetime.timedelta(days=5))
+        apres = self.preparer()
+
+        self.assertTrue(avant["statut_fiable"])
+        self.assertFalse(apres["statut_fiable"])
+        self.assertFalse(apres["qualification_fiable"])
+        self.assertEqual(apres["statut_source"], HistoriqueStatutAnimateur.ORIGINE_REPRISE)
+        self.assertEqual(apres["statut_date_effet"], reprise.date_effet.isoformat())
+        self.assertEqual(apres["statut"], self.stagiaire.nom)
+        self.assertEqual(apres["base_cee"], "50.00")
+        self.assertEqual(apres["indemnite_cp_cee"], "5.00")
+        self.assertEqual(apres["total_brut_a_payer"], 55)
+        for cle in (
+            "details_cee", "base_cee", "indemnite_cp_cee", "total_brut_a_payer",
+            "etat_preparation", "alertes_paie", "cee_applicable",
+        ):
+            self.assertEqual(apres[cle], avant[cle], cle)
+
+    def test_mensualise_reference_sur_le_mois_malgre_des_affectations_discontinues(self):
+        contrat = Contrat.objects.create(
+            animateur=self.animateur, type_contrat=Contrat.TYPE_CDD,
+            date_debut=DEBUT, date_fin=FIN, salaire_mensuel_reference=Decimal("1800.00"),
+        )
+        self.affecter(DEBUT)
+        self.affecter(DEBUT + datetime.timedelta(days=7))
+
+        ligne = self.preparer()
+
+        self.assertEqual(ligne["remunerations_mensuelles"], [{
+            "date_debut": DEBUT.isoformat(), "date_fin": FIN.isoformat(),
+            "contrat_id": contrat.id, "type_contrat": Contrat.TYPE_CDD,
+            "montant_retenu": "1800.00", "minimum_calcule": None,
+            "source_reference": "salaire_contractuel",
+        }])
+        self.assertEqual(ligne["total_prepare"], "1800.00")
+        self.assertFalse(ligne["cee_applicable"])
+
+    def test_mensualise_couvert_sur_un_mois_partiel_garde_le_total_mensuel(self):
+        Contrat.objects.create(
+            animateur=self.animateur, type_contrat=Contrat.TYPE_CDD,
+            date_debut=DEBUT, date_fin=FIN, salaire_mensuel_reference=Decimal("1800.00"),
+        )
+        self.affecter(datetime.date(2026, 7, 19))
+
+        ligne = self.preparer(datetime.date(2026, 7, 19), datetime.date(2026, 7, 30))
+
+        self.assertEqual(ligne["montant_mensuel_calcul"], "1800.00")
+        self.assertEqual(ligne["total_prepare"], "1800.00")
+        self.assertEqual(len(ligne["remunerations_mensuelles"]), 1)
+
+    def test_mensualise_garde_une_coupure_lorsque_reference_historique_change(self):
+        contrat = Contrat.objects.create(
+            animateur=self.animateur, type_contrat=Contrat.TYPE_CDD,
+            date_debut=DEBUT, date_fin=FIN, salaire_mensuel_reference=Decimal("1800.00"),
+        )
+        HistoriqueRemunerationContrat.objects.create(
+            contrat=contrat, date_effet=DEBUT + datetime.timedelta(days=15), montant_mensuel=Decimal("1900.00"),
+        )
+        self.affecter(DEBUT)
+
+        ligne = self.preparer()
+
+        self.assertEqual(
+            [(item["date_debut"], item["date_fin"], item["montant_retenu"])
+            for item in ligne["remunerations_mensuelles"]],
+            [("2026-07-01", "2026-07-15", "1800.00"), ("2026-07-16", "2026-07-31", "1900.00")],
+        )
 
     def test_cee_explicite_adaptation_active_puis_taux_contractuel(self):
         self.historique(self.stagiaire)
@@ -201,8 +417,8 @@ class PreparationPaieTests(TestCase):
         self.affecter(DEBUT + datetime.timedelta(days=1), self.autre_groupe)
         ligne = self.preparer()
         self.assertEqual(ligne["base_mensuelle_reference"], "1850.00")
-        self.assertIsNone(ligne["total_prepare"])
-        self.assertTrue(ligne["salaire_mensuel_a_calculer"])
+        self.assertEqual(ligne["total_prepare"], "1850.00")
+        self.assertFalse(ligne["salaire_mensuel_a_calculer"])
         self.assertEqual(ligne["base_cee"], "0.00")
         self.assertEqual(len(ligne["centres"]), 2)
 
@@ -218,6 +434,101 @@ class PreparationPaieTests(TestCase):
         self.assertIsNone(ligne["base_mensuelle_reference"])
         self.assertEqual(ligne["base_cee"], "0.00")
         self.assertEqual(ligne["etat_preparation"], "a_verifier")
+
+    def test_cdd_utilise_l_historique_de_remuneration_applicable(self):
+        contrat = Contrat.objects.create(
+            animateur=self.animateur, type_contrat=Contrat.TYPE_CDD,
+            date_debut=DEBUT, date_fin=FIN, salaire_mensuel_reference=Decimal("1800.00"),
+        )
+        HistoriqueRemunerationContrat.objects.create(
+            contrat=contrat, date_effet=DEBUT, montant_mensuel=Decimal("1650.00"),
+        )
+        self.affecter(DEBUT)
+
+        ligne = self.preparer()
+
+        self.assertEqual(ligne["salaire_mensuel_reference"], "1650.00")
+        self.assertEqual(ligne["montant_mensuel_calcul"], "1650.00")
+
+    def test_apprentissage_grille_auto_distingue_contrat_minimum_et_calcul(self):
+        self.animateur.date_naissance = datetime.date(2006, 2, 1)
+        self.animateur.save(update_fields=["date_naissance"])
+        ReferenceSMIC.objects.create(
+            structure=self.structure, date_effet=datetime.date(2026, 1, 1),
+            montant_horaire=Decimal("10.00"), montant_mensuel_35h=Decimal("1500.00"),
+        )
+        BaremeApprentissage.objects.create(
+            structure=self.structure, date_effet=datetime.date(2026, 1, 1),
+            annee_execution=1, age_minimum=18, age_maximum=20, pourcentage_smic=Decimal("50.00"),
+        )
+        Contrat.objects.create(
+            animateur=self.animateur, type_contrat=Contrat.TYPE_APPRENTISSAGE,
+            date_debut=DEBUT, date_fin=FIN, salaire_mensuel_reference=Decimal("900.00"),
+            mode_remuneration=Contrat.REMUNERATION_GRILLE_AUTO, annee_execution_initiale=1,
+        )
+        self.affecter(DEBUT)
+
+        ligne = self.preparer()
+
+        self.assertEqual(ligne["salaire_mensuel_reference"], "900.00")
+        self.assertEqual(ligne["minimum_mensuel_calcule"], "750.00")
+        self.assertEqual(ligne["montant_mensuel_calcul"], "750.00")
+
+    def test_apprentissage_grille_controle_conserve_le_contrat_pour_le_calcul(self):
+        self.animateur.date_naissance = datetime.date(2006, 2, 1)
+        self.animateur.save(update_fields=["date_naissance"])
+        ReferenceSMIC.objects.create(
+            structure=self.structure, date_effet=datetime.date(2026, 1, 1),
+            montant_horaire=Decimal("10.00"), montant_mensuel_35h=Decimal("1500.00"),
+        )
+        BaremeApprentissage.objects.create(
+            structure=self.structure, date_effet=datetime.date(2026, 1, 1),
+            annee_execution=1, age_minimum=18, age_maximum=20, pourcentage_smic=Decimal("50.00"),
+        )
+        Contrat.objects.create(
+            animateur=self.animateur, type_contrat=Contrat.TYPE_APPRENTISSAGE,
+            date_debut=DEBUT, date_fin=FIN, salaire_mensuel_reference=Decimal("700.00"),
+            mode_remuneration=Contrat.REMUNERATION_GRILLE_CONTROLE, annee_execution_initiale=1,
+        )
+        self.affecter(DEBUT)
+
+        ligne = self.preparer()
+
+        self.assertEqual(ligne["salaire_mensuel_reference"], "700.00")
+        self.assertEqual(ligne["minimum_mensuel_calcule"], "750.00")
+        self.assertEqual(ligne["montant_mensuel_calcul"], "700.00")
+        self.assertTrue(any(item["code"] == "minimum_smic" for item in ligne["alertes_paie"]))
+
+    def test_totaux_segmente_seulement_en_regle_favorable_le_jour_anniversaire(self):
+        debut = datetime.date(2026, 10, 1)
+        fin = datetime.date(2026, 10, 31)
+        self.animateur.date_naissance = datetime.date(2005, 10, 11)
+        self.animateur.save(update_fields=["date_naissance"])
+        ReferenceSMIC.objects.create(
+            structure=self.structure, date_effet=debut,
+            montant_horaire=Decimal("10.00"), montant_mensuel_35h=Decimal("1500.00"),
+        )
+        for age_minimum, age_maximum, pourcentage in ((18, 20, "50.00"), (21, 25, "60.00")):
+            BaremeApprentissage.objects.create(
+                structure=self.structure, date_effet=debut, annee_execution=1,
+                age_minimum=age_minimum, age_maximum=age_maximum, pourcentage_smic=Decimal(pourcentage),
+            )
+        Contrat.objects.create(
+            animateur=self.animateur, type_contrat=Contrat.TYPE_APPRENTISSAGE,
+            date_debut=debut, date_fin=fin, mode_remuneration=Contrat.REMUNERATION_GRILLE_AUTO,
+            annee_execution_initiale=1,
+        )
+        self.affecter(datetime.date(2026, 10, 10))
+        self.affecter(datetime.date(2026, 10, 11))
+
+        legal = self.preparer(debut, fin)
+        self.assertEqual([segment["minimum_calcule"] for segment in legal["segments_contractuels"]], ["750.00"])
+
+        self.structure.regle_changement_tranche_age_apprentissage = self.structure.REGLE_AGE_APPRENTISSAGE_JOUR_ANNIVERSAIRE
+        self.structure.save()
+        favorable = self.preparer(debut, fin)
+        self.assertEqual([segment["minimum_calcule"] for segment in favorable["segments_contractuels"]], ["750.00", "900.00"])
+        self.assertEqual([segment["date_debut"] for segment in favorable["segments_contractuels"]], ["2026-10-10", "2026-10-11"])
 
     def test_salaire_mensuel_manquant_est_incomplet(self):
         contrat = Contrat.objects.create(
@@ -247,6 +558,56 @@ class PreparationPaieTests(TestCase):
         self.assertTrue(any(
             item["code"] == "taux_contractuel_manquant" for item in ligne["alertes_paie"]
         ))
+
+    def test_agregation_cee_mensualise_et_primes_sans_double_comptage(self):
+        self.structure.adapter_taux_cee_changement_statut = False
+        self.structure.save(update_fields=["adapter_taux_cee_changement_statut"])
+        prime = TypePrime.objects.create(
+            structure=self.structure, nom="Prime forfaitaire agrégation", active=True,
+            mode_calcul=TypePrime.MODE_FORFAIT, type_montant=TypePrime.MONTANT_FIXE,
+            montant_fixe=Decimal("10.00"), tous_statuts=True,
+            contrats_eligibles=[Contrat.TYPE_CEE, Contrat.TYPE_CDD],
+        )
+        cumul_attendu = Decimal("0.00")
+        for cee, mensualise in ((True, False), (False, True), (True, True)):
+            for avec_prime in (False, True):
+                with self.subTest(cee=cee, mensualise=mensualise, prime=avec_prime):
+                    self.animateur = Animateur.objects.create(
+                        prenom="Cumul", nom=f"Paie {cee} {mensualise} {avec_prime}",
+                    )
+                    if cee:
+                        Contrat.objects.create(
+                            animateur=self.animateur, type_contrat=Contrat.TYPE_CEE,
+                            date_debut=DEBUT, date_fin=datetime.date(2026, 7, 15),
+                            taux_journalier_reference=Decimal("50.00"),
+                        )
+                        self.affecter(DEBUT)
+                    if mensualise:
+                        Contrat.objects.create(
+                            animateur=self.animateur, type_contrat=Contrat.TYPE_CDD,
+                            date_debut=datetime.date(2026, 7, 16) if cee else DEBUT,
+                            date_fin=FIN, salaire_mensuel_reference=Decimal("1800.00"),
+                        )
+                        self.affecter(datetime.date(2026, 7, 20))
+                    if avec_prime:
+                        jour_prime = DEBUT if cee else datetime.date(2026, 7, 20)
+                        creer_attribution_prime(
+                            animateur=self.animateur, type_prime=prime,
+                            date_debut=jour_prime, date_fin=jour_prime,
+                        )
+                    recap = generer_recapitulatif(_dt(DEBUT), _dt(FIN + datetime.timedelta(days=1)))
+                    recap = enrichir_recapitulatif_paie(recap, DEBUT, FIN)
+                    ligne = next(item for item in recap["animateurs"] if item["id"] == self.animateur.id)
+                    attendu = Decimal(55 if cee else 0) + Decimal(1800 if mensualise else 0)
+                    attendu += Decimal(10 if avec_prime else 0)
+                    cumul_attendu += attendu
+                    self.assertEqual(ligne["base_cee"], "50.00" if cee else "0.00")
+                    self.assertEqual(ligne["indemnite_cp_cee"], "5.00" if cee else "0.00")
+                    self.assertEqual(ligne["montant_mensuel_calcul"], "1800.00" if mensualise else None)
+                    self.assertEqual(ligne["montant_primes_preparees"], "10.00" if avec_prime else "0.00")
+                    self.assertEqual(ligne["total_brut_a_payer"], float(attendu))
+                    self.assertEqual(Decimal(ligne["total_prepare"]), attendu)
+                    self.assertEqual(Decimal(recap["total_prepare"]), cumul_attendu)
 
     def test_transition_cee_implicite_vers_cdd_est_segmentee_sans_retroactivite(self):
         self.historique(self.stagiaire)

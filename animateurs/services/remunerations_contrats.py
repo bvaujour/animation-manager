@@ -57,7 +57,9 @@ def heures_mensuelles_contrat(contrat):
 def remuneration_mensualisee_pour_date(contrat, date, structure=None):
     """Retourne une référence ; ne prorate jamais une période partielle."""
     structure = structure or get_parametres_structure()
-    salaire = contrat.salaire_mensuel_reference
+    # Comme pour l'apprentissage, une référence datée remplace la valeur
+    # courante du contrat lorsqu'elle est applicable à la date étudiée.
+    salaire = _salaire_contractuel_pour_date(contrat, date)
     if contrat.mode_remuneration == Contrat.REMUNERATION_FIXE:
         return ReferenceRemuneration(salaire, source="salaire_contractuel", fiable=salaire is not None)
 
@@ -89,21 +91,29 @@ def remuneration_mensualisee_pour_date(contrat, date, structure=None):
     )
 
 
-def date_effet_changement_age(date_anniversaire):
-    """Premier jour du mois suivant l'anniversaire qui change une tranche."""
+def date_effet_changement_age(date_anniversaire, jour_anniversaire=False):
+    """Date d'effet de la tranche, légale ou volontairement plus favorable."""
+    if jour_anniversaire:
+        return date_anniversaire
     if date_anniversaire.month == 12:
         return datetime.date(date_anniversaire.year + 1, 1, 1)
     return datetime.date(date_anniversaire.year, date_anniversaire.month + 1, 1)
 
 
-def age_applicable_apprentissage(date_naissance, date):
+def age_applicable_apprentissage(date_naissance, date, structure=None):
+    """Âge de grille, selon le réglage structurel de l'article D.6222-31."""
     age = date.year - date_naissance.year
     anniversaire = datetime.date(
         date.year,
         date_naissance.month,
         min(date_naissance.day, calendar.monthrange(date.year, date_naissance.month)[1]),
     )
-    if date < date_effet_changement_age(anniversaire):
+    jour_anniversaire = bool(
+        structure
+        and structure.regle_changement_tranche_age_apprentissage
+        == structure.REGLE_AGE_APPRENTISSAGE_JOUR_ANNIVERSAIRE
+    )
+    if date < date_effet_changement_age(anniversaire, jour_anniversaire):
         age -= 1
     return age
 
@@ -159,7 +169,7 @@ def remuneration_apprentissage_pour_date(contrat, date, structure=None):
             salaire, source="salaire_contractuel" if salaire is not None else "", fiable=False,
             alertes=("Année d'exécution de l'apprentissage manquante",),
         )
-    age = age_applicable_apprentissage(contrat.animateur.date_naissance, date)
+    age = age_applicable_apprentissage(contrat.animateur.date_naissance, date, structure)
     bareme = _bareme_apprentissage_pour_date(structure, date, annee, age)
     if bareme is None:
         return ReferenceRemuneration(

@@ -159,6 +159,36 @@ body.app-body .recap-page .recap-tabs .tab-label-short{display:none}
 
 .payroll-alert--verification { color: #9a5b00; }
 .payroll-alert--incomplet { color: #b42318; font-weight: 700; }
+.payroll-alert-action{border:0;background:transparent;padding:0;cursor:pointer;text-align:left;text-decoration:underline;text-underline-offset:2px}
+.payroll-status-editor-row td{background:#fff9e8;padding:10px}
+.payroll-status-editor{display:flex;align-items:end;gap:8px;flex-wrap:wrap}
+.payroll-status-editor strong{width:100%}
+.payroll-status-editor label{display:grid;gap:3px;font-size:.76rem;font-weight:700}
+.payroll-status-editor input,.payroll-status-editor select{min-height:32px}
+.recap-status-value { display: block; }
+/* app-layout est chargé après cette feuille et impose des dimensions avec
+   !important à tous les boutons. Limiter cette exception aux deux tableaux. */
+body.app-body #recap-salaries button.recap-inline-action,
+body.app-body #recap-contracts-to-prepare button.recap-inline-action {
+    display: inline-block;
+    width: auto;
+    min-height: 0 !important;
+    padding: 0 !important;
+    margin-top: 3px;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    color: var(--color-primary, #345e8c);
+    font-size: .7rem !important;
+    line-height: 1.3;
+    white-space: nowrap;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+}
+.recap-inline-action:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.paie-contract-salary .paie-cell-main{display:block;margin-bottom:10px;font-weight:800;text-transform:capitalize}
+.paie-contract-salary .paie-cell-detail{display:block;margin-top:4px;font-weight:500;text-transform:none}
 
 @media (min-width:800px) and (max-width:1199px){
   #recap-salaries .recap-table{table-layout:fixed}
@@ -182,4 +212,6 @@ body.app-body .recap-page .recap-tabs .tab-label-short{display:none}
 .payroll-weekly-list{display:grid;gap:9px}.payroll-employee-card{min-width:0;padding:10px;border:1px solid var(--color-border);border-radius:12px;background:var(--color-surface)}.payroll-employee-card>header{margin-bottom:6px;font-size:.88rem}.payroll-prime-editors{display:grid;gap:5px}.payroll-prime-editor{border-top:1px solid var(--color-border)}.payroll-prime-editor>summary{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 2px;cursor:pointer;list-style:none}.payroll-prime-editor>summary::-webkit-details-marker{display:none}.payroll-prime-summary-main{display:flex;min-width:0;align-items:baseline;flex-wrap:wrap;gap:2px 5px}.payroll-prime-editor>summary strong{font-size:.8rem;overflow-wrap:anywhere}.payroll-prime-summary-main>[data-prime-summary-detail]{flex:0 0 auto;color:var(--color-text-muted);font-size:.68rem;white-space:nowrap}.payroll-prime-editor>summary small,.payroll-attribution small{display:block;color:var(--color-text-muted);font-size:.68rem}.payroll-prime-configure{flex:0 0 auto;color:var(--color-primary);font-size:.72rem;font-weight:700}.payroll-week-form{display:grid;grid-template-columns:auto minmax(180px,1fr) minmax(90px,.45fr) auto auto;align-items:center;gap:7px;padding:6px 8px 10px;background:var(--color-surface-sunken);border-radius:9px}.payroll-week-form select,.payroll-week-form input{min-width:0}.payroll-prime-level{display:flex;align-items:center;gap:5px;font-size:.72rem}.payroll-prime-level-label{font-size:.72rem;color:var(--color-text-muted)}.payroll-prime-period-summary{display:grid;gap:1px;font-size:.73rem}.payroll-prime-period-summary small{color:var(--color-text-muted)}.payroll-prime-week-choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:4px 8px}.payroll-prime-week-choices label{display:flex;align-items:center;gap:5px;font-size:.7rem}.payroll-prime-week-choices label span{display:grid}.payroll-prime-week-choices small{color:var(--color-text-muted)}.payroll-prime-day-group{display:grid;gap:3px;margin-bottom:4px}.payroll-prime-day-group>strong{font-size:.69rem}.payroll-prime-days{display:flex;flex-wrap:wrap;gap:3px 7px}.payroll-prime-days label{display:flex;align-items:center;gap:3px;font-size:.67rem;white-space:nowrap}.payroll-prime-existing{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:2px 8px 6px;font-size:.7rem}.payroll-attribution{display:block;margin:2px 0;font-size:.72rem}.payroll-prime-history{padding-top:7px;border-top:1px solid var(--color-border);font-size:.72rem}
 .payroll-prime-local-error{grid-column:1/-1;color:var(--color-danger);font-size:.72rem}
 .payroll-attribution.is-pending-mutation{opacity:.5;transition:opacity .15s ease}
+.recap-contract-actions{margin-top:7px}.recap-contract-choice{display:block;width:100%;min-width:180px;margin-top:6px;font-size:.74rem}.recap-contract-choice-note{display:block;margin-top:6px;color:var(--color-text-muted);font-size:.72rem}.recap-contract-save-state{display:inline-block;color:var(--color-success,#16724a);font-size:.72rem;font-weight:700}.recap-contract-editor-row>td{padding:12px;background:var(--color-surface-sunken)}.recap-contract-editor{display:grid;grid-template-columns:repeat(5,minmax(135px,1fr));gap:9px 12px;align-items:end}.recap-contract-editor .field{display:grid;gap:4px;min-width:0;font-size:.74rem;font-weight:650}.recap-contract-editor input,.recap-contract-editor select{min-width:0;width:100%;padding:6px 7px}.recap-contract-editor-actions{display:flex;gap:7px;align-items:end;flex-wrap:wrap}.recap-contract-editor .form-error{grid-column:1/-1;margin:0;color:var(--color-danger);font-size:.78rem}
 @media (max-width:799px){.payroll-prime-editor>summary{align-items:flex-start}.payroll-week-form{grid-template-columns:minmax(0,1fr);align-items:stretch}.payroll-week-form .btn{justify-self:start}.payroll-prime-days{gap:5px 10px}.payroll-prime-week-choices{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:1000px){.recap-contract-editor{grid-template-columns:repeat(3,minmax(140px,1fr))}}

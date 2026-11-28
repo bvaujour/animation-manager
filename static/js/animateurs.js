@@ -312,10 +312,10 @@ document.addEventListener("DOMContentLoaded", () => {
                 <div class="field" data-contract-daily><label for="contract-daily">Taux journalier de référence</label><input id="contract-daily" type="number" min="0" step="0.01" inputmode="decimal"></div>
                 <div class="field" data-contract-monthly hidden><label for="contract-monthly">Salaire mensuel de référence</label><input id="contract-monthly" type="number" min="0" step="0.01" inputmode="decimal"></div>
                 <div class="field" data-contract-salary-date hidden><label for="contract-salary-date">Date d’effet de la rémunération</label><input id="contract-salary-date" type="date"></div>
-                <div class="field" data-contract-time-mode hidden><label for="contract-time-mode">Mode de temps de travail</label><select id="contract-time-mode"><option value="non_renseigne">Non renseigné</option><option value="hebdomadaire">Hebdomadaire</option><option value="mensuel">Mensuel</option><option value="annualise">Annualisé / lissé</option></select></div>
-                <div class="field" data-contract-weekly hidden><label for="contract-weekly">Heures par semaine</label><input id="contract-weekly" type="number" min="0" step="0.01"></div>
-                <div class="field" data-contract-monthly-hours hidden><label for="contract-monthly-hours">Heures par mois</label><input id="contract-monthly-hours" type="number" min="0" step="0.01"></div>
-                <div class="field" data-contract-annual hidden><label for="contract-annual">Heures par an</label><input id="contract-annual" type="number" min="0" step="0.01"></div>
+                <div class="field" data-contract-time-mode hidden><label for="contract-time-mode">Mode de travail</label><select id="contract-time-mode"><option value="non_renseigne">Non renseigné</option><option value="hebdomadaire">Hebdomadaire</option><option value="mensuel">Mensuel</option><option value="annualise">Annualisé / lissé</option></select></div>
+                <div class="field" data-contract-weekly hidden><label for="contract-weekly">Durée hebdomadaire contractuelle (h)</label><input id="contract-weekly" type="number" min="0" step="0.01"></div>
+                <div class="field" data-contract-monthly-hours hidden><label for="contract-monthly-hours">Volume mensuel de référence (h)</label><input id="contract-monthly-hours" type="number" min="0" step="0.01"></div>
+                <div class="field" data-contract-annual hidden><label for="contract-annual">Volume annuel de référence (h)</label><input id="contract-annual" type="number" min="0" step="0.01"></div>
                 <div class="field" data-contract-pay-mode hidden><label for="contract-pay-mode">Mode de rémunération</label><select id="contract-pay-mode"></select></div>
                 <div class="field" data-contract-apprentice-year hidden><label for="contract-apprentice-year">Année d’exécution initiale</label><select id="contract-apprentice-year"><option value="">À renseigner</option><option value="1">1re année</option><option value="2">2e année</option><option value="3">3e année</option></select></div>
                 <div class="field" data-contract-apprentice-date hidden><label for="contract-apprentice-date">Date d’effet de l’année</label><input id="contract-apprentice-date" type="date"></div>
@@ -611,6 +611,7 @@ document.addEventListener("DOMContentLoaded", () => {
             const cee = mode === "cee_journalier";
             const mensualise = mode === "mensualise";
             const apprentissage = mode === "apprentissage";
+            const avecVolumeContractuel = mensualise || apprentissage;
             const temps = form.querySelector("#contract-time-mode").value;
             const payMode = form.querySelector("#contract-pay-mode");
             const optionsAttendues = apprentissage
@@ -622,17 +623,19 @@ document.addEventListener("DOMContentLoaded", () => {
             form.querySelector("[data-contract-daily]").hidden = !cee;
             form.querySelector("[data-contract-monthly]").hidden = !(mensualise || apprentissage);
             form.querySelector("[data-contract-salary-date]").hidden = !(mensualise || apprentissage);
-            form.querySelector("[data-contract-time-mode]").hidden = !mensualise;
+            form.querySelector("[data-contract-time-mode]").hidden = !avecVolumeContractuel;
             form.querySelector("[data-contract-pay-mode]").hidden = !(mensualise || apprentissage);
-            form.querySelector("[data-contract-weekly]").hidden = !mensualise || temps !== "hebdomadaire";
-            form.querySelector("[data-contract-monthly-hours]").hidden = !mensualise || !["mensuel", "annualise"].includes(temps);
-            form.querySelector("[data-contract-annual]").hidden = !mensualise || temps !== "annualise";
+            form.querySelector("[data-contract-weekly]").hidden = !avecVolumeContractuel || temps !== "hebdomadaire";
+            form.querySelector("[data-contract-monthly-hours]").hidden = !avecVolumeContractuel || !["mensuel", "annualise"].includes(temps);
+            form.querySelector("[data-contract-annual]").hidden = !avecVolumeContractuel || temps !== "annualise";
             form.querySelector("[data-contract-apprentice-year]").hidden = !apprentissage;
             form.querySelector("[data-contract-apprentice-date]").hidden = !apprentissage;
             form.querySelector("#contract-daily").required = cee;
             form.querySelector("#contract-start").required = mode !== "paie_habituelle";
             const remuneration = form.querySelector("#contract-pay-mode").value;
-            form.querySelector("#contract-monthly").required = mensualise && remuneration !== "minimum_smic";
+            form.querySelector("#contract-monthly").required = mensualise
+                ? remuneration !== "minimum_smic"
+                : apprentissage && remuneration === "grille_controle";
         };
         const ouvrir = (contrat = null) => {
             form.hidden = false;

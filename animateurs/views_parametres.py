@@ -322,7 +322,7 @@ def _apprentissage_payload(item):
     }
 
 
-@require_http_methods(["GET", "POST"])
+@require_http_methods(["GET", "POST", "PATCH"])
 def api_parametres_contrats(request):
     structure = get_parametres_structure()
     if request.method == "GET":
@@ -333,6 +333,11 @@ def api_parametres_contrats(request):
             "modes_paie": [{"value": value, "label": label} for value, label in TypeContrat.MODE_CHOICES],
             "references_smic": [_smic_payload(item) for item in structure.references_smic.all()],
             "smic_actuel_id": smic_actuel.id if smic_actuel else None,
+            "regle_changement_tranche_age_apprentissage": structure.regle_changement_tranche_age_apprentissage,
+            "regles_changement_tranche_age_apprentissage": [
+                {"value": value, "label": label}
+                for value, label in structure.REGLE_AGE_APPRENTISSAGE_CHOICES
+            ],
             "baremes_apprentissage": [
                 _apprentissage_payload(item) for item in structure.baremes_apprentissage.all()
             ],
@@ -340,6 +345,13 @@ def api_parametres_contrats(request):
         })
     try:
         data = json.loads(request.body)
+        if request.method == "PATCH":
+            regle = data.get("regle_changement_tranche_age_apprentissage")
+            if regle not in dict(structure.REGLE_AGE_APPRENTISSAGE_CHOICES):
+                raise ValidationError("La règle de changement de tranche d’âge est invalide.")
+            structure.regle_changement_tranche_age_apprentissage = regle
+            structure.save(update_fields=["regle_changement_tranche_age_apprentissage", "modifie_le"])
+            return JsonResponse({"regle_changement_tranche_age_apprentissage": regle})
         ressource = data.get("ressource")
         if ressource == "type":
             item = TypeContrat(
@@ -429,8 +441,18 @@ def api_parametre_contrat_detail(request, ressource, objet_id):
                 raise ValidationError("Un contrat en cours utilise encore ce type.")
             item.actif = nouvel_actif
         elif isinstance(item, ReferenceSMIC):
+            if "date_effet" in data:
+                date_effet = parse_date(data.get("date_effet") or "")
+                if not date_effet:
+                    raise ValidationError("La date d'effet du SMIC est obligatoire.")
+                item.date_effet = date_effet
             if "montant_horaire" in data:
                 item.montant_horaire = _decimal(data, "montant_horaire", "Le SMIC horaire")
+            if "montant_mensuel_35h" in data:
+                item.montant_mensuel_35h = (
+                    _decimal(data, "montant_mensuel_35h", "Le SMIC mensuel")
+                    if data["montant_mensuel_35h"] not in (None, "") else None
+                )
             item.source = str(data.get("source", item.source)).strip()
             item.commentaire = str(data.get("commentaire", item.commentaire)).strip()
         else:

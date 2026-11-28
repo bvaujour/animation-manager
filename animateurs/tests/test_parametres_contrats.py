@@ -1,8 +1,10 @@
 import datetime
 import json
 from decimal import Decimal
+from pathlib import Path
 from unittest.mock import patch
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -218,6 +220,25 @@ class ReferencesRemunerationTests(TestCase):
         self.assertEqual(age_applicable_apprentissage(self.animateur.date_naissance, datetime.date(2027, 2, 28)), 18)
         self.assertEqual(age_applicable_apprentissage(self.animateur.date_naissance, datetime.date(2027, 3, 1)), 19)
 
+    def test_passages_18_21_26_respectent_la_regle_structurelle(self):
+        for seuil, naissance in ((18, datetime.date(2008, 10, 11)), (21, datetime.date(2005, 10, 11)), (26, datetime.date(2000, 10, 11))):
+            with self.subTest(seuil=seuil):
+                self.structure.regle_changement_tranche_age_apprentissage = self.structure.REGLE_AGE_APPRENTISSAGE_MOIS_SUIVANT
+                self.structure.save()
+                self.assertEqual(age_applicable_apprentissage(naissance, datetime.date(2026, 10, 11), self.structure), seuil - 1)
+                self.assertEqual(age_applicable_apprentissage(naissance, datetime.date(2026, 11, 1), self.structure), seuil)
+                self.structure.regle_changement_tranche_age_apprentissage = self.structure.REGLE_AGE_APPRENTISSAGE_JOUR_ANNIVERSAIRE
+                self.structure.save()
+                self.assertEqual(age_applicable_apprentissage(naissance, datetime.date(2026, 10, 10), self.structure), seuil - 1)
+                self.assertEqual(age_applicable_apprentissage(naissance, datetime.date(2026, 10, 11), self.structure), seuil)
+
+    def test_regle_favorable_couvre_premier_dernier_jour_et_changement_annee(self):
+        self.structure.regle_changement_tranche_age_apprentissage = self.structure.REGLE_AGE_APPRENTISSAGE_JOUR_ANNIVERSAIRE
+        self.structure.save()
+        self.assertEqual(age_applicable_apprentissage(datetime.date(2005, 1, 1), datetime.date(2026, 1, 1), self.structure), 21)
+        self.assertEqual(age_applicable_apprentissage(datetime.date(2005, 12, 31), datetime.date(2026, 12, 30), self.structure), 20)
+        self.assertEqual(age_applicable_apprentissage(datetime.date(2005, 12, 31), datetime.date(2026, 12, 31), self.structure), 21)
+
     def test_apprentissage_grille_et_salaire_superieur(self):
         ReferenceSMIC.objects.create(
             structure=self.structure, date_effet=datetime.date(2026, 1, 1),
@@ -258,6 +279,60 @@ class ParametresContratsApiTests(TestCase):
         )
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.json()["code"], "cdi")
+
+    def test_api_modifie_une_reference_smic_existante_et_la_relit(self):
+        structure = get_parametres_structure()
+        reference = ReferenceSMIC.objects.create(
+            structure=structure, date_effet=datetime.date(2026, 1, 1),
+            montant_horaire=Decimal("11.00"), montant_mensuel_35h=Decimal("1668.00"),
+            source="ancienne", commentaire="avant",
+        )
+        response = self.client.patch(
+            reverse("api_parametre_contrat_detail", args=["smic", reference.id]),
+            data=json.dumps({
+                "date_effet": "2026-02-01", "montant_horaire": "12.3456",
+                "montant_mensuel_35h": "1872.34", "source": "nouvelle source", "commentaire": "après",
+            }), content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["date_effet"], "2026-02-01")
+        reference.refresh_from_db()
+        self.assertEqual(reference.date_effet, datetime.date(2026, 2, 1))
+        self.assertEqual(reference.montant_horaire, Decimal("12.3456"))
+        self.assertEqual(reference.montant_mensuel_35h, Decimal("1872.34"))
+        self.assertEqual((reference.source, reference.commentaire), ("nouvelle source", "après"))
+        relu = self.client.get(reverse("api_parametres_contrats")).json()["references_smic"]
+        self.assertEqual(next(item for item in relu if item["id"] == reference.id)["montant_mensuel_35h"], "1872.34")
+        self.assertEqual(smic_pour_date(datetime.date(2026, 2, 1), structure).id, reference.id)
+        apprenti = Animateur.objects.create(prenom="Api", nom="Apprenti", date_naissance=datetime.date(2005, 1, 1))
+        BaremeApprentissage.objects.create(
+            structure=structure, date_effet=datetime.date(2026, 1, 1), annee_execution=1,
+            age_minimum=18, age_maximum=25, pourcentage_smic=Decimal("50.00"),
+        )
+        contrat = Contrat(
+            animateur=apprenti, type_contrat="apprentissage", date_debut=datetime.date(2026, 1, 1),
+            mode_remuneration=Contrat.REMUNERATION_GRILLE_AUTO, annee_execution_initiale=1,
+        )
+        self.assertEqual(
+            remuneration_apprentissage_pour_date(contrat, datetime.date(2026, 2, 1), structure).minimum_calcule,
+            Decimal("936.17"),
+        )
+
+    def test_api_enregistre_la_regle_changement_tranche(self):
+        url = reverse("api_parametres_contrats")
+        initial = self.client.get(url).json()
+        self.assertEqual(initial["regle_changement_tranche_age_apprentissage"], "mois_suivant")
+        response = self.client.patch(url, data=json.dumps({
+            "regle_changement_tranche_age_apprentissage": "jour_anniversaire",
+        }), content_type="application/json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.client.get(url).json()["regle_changement_tranche_age_apprentissage"], "jour_anniversaire")
+
+    def test_interface_affiche_la_reference_juridique(self):
+        template = (Path(settings.BASE_DIR) / "templates" / "parametres.html").read_text(encoding="utf-8")
+        self.assertIn("Article D.6222-31 du Code du travail", template)
+        self.assertIn("LEGIARTI000041770354", template)
+        self.assertIn('target="_blank" rel="noopener noreferrer"', template)
 
     def test_api_refuse_un_non_superuser(self):
         self.client.logout()

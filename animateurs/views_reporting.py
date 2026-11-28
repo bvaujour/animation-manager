@@ -10,6 +10,7 @@ from django.db import transaction
 from django.db.models import Prefetch, Q, Sum
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404
+from django.utils.text import slugify
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
@@ -23,6 +24,7 @@ from .services.dates import parse_to_aware_datetime
 logger = logging.getLogger(__name__)
 from .services.documents import normaliser_nom_document, valider_periode_document
 from .services.recapitulatif import generer_recapitulatif, generer_recapitulatif_excel, generer_recapitulatif_paie_pdf
+from .services.recapitulatif import generer_contrats_a_preparer_excel
 from .services.preparation_paie import enrichir_recapitulatif_paie
 from .services.primes import (
     attributions_primes_se_chevauchent,
@@ -31,7 +33,12 @@ from .services.primes import (
 )
 from .services.contrats import situation_contractuelle_pour_date
 from .services.parametres import prime_est_eligible
-from .services.statuts import statut_pour_date
+from .services.statuts import (
+    prefetch_historiques_statuts,
+    situation_statut_pour_date,
+    situations_statut_pour_periode,
+    statut_pour_date,
+)
 from .services.serializers import document_to_dict
 
 
@@ -227,19 +234,187 @@ def api_recapitulatif(request):
                 "ids": [periode.id for periode in periodes],
                 "libelles": [periode.libelle_avec_annee for periode in periodes],
             },
-            "dates": recap["dates"],
-            "centres": recap["centres"],
-            "animateurs": recap["animateurs"],
-            "total_jours": recap["total_jours"],
-            "total_paie_connue": recap["total_paie_connue"],
-            "total_primes": recap["total_primes"],
-            "total_paie_avec_primes": recap["total_paie_avec_primes"],
-            "tarifs_manquants": recap["tarifs_manquants"],
-            "total_prepare": recap.get("total_prepare"),
+            "dates": recap["dates"], "centres": recap["centres"], "animateurs": recap["animateurs"],
+            "total_jours": recap["total_jours"], "total_paie_connue": recap["total_paie_connue"],
+            "total_primes": recap["total_primes"], "total_paie_avec_primes": recap["total_paie_avec_primes"],
+            "tarifs_manquants": recap["tarifs_manquants"], "total_prepare": recap.get("total_prepare"),
             "total_primes_preparees": recap.get("total_primes_preparees"),
             "preparations_incompletes": recap.get("preparations_incompletes", 0),
         }
     )
+
+
+def api_recapitulatif_animateur(request, animateur_id):
+    """Relit une seule ligne de paie après une correction asynchrone."""
+
+    debut, fin, jours_selectionnes, periodes, erreur = _selection_recapitulatif(request)
+    if erreur:
+        return JsonResponse({"error": erreur}, status=400)
+    recap = generer_recapitulatif(
+        debut,
+        fin,
+        jours_selectionnes=jours_selectionnes,
+        periode_ids=[periode.id for periode in periodes] if jours_selectionnes is not None else None,
+    )
+    _ajouter_preparation_paie(recap, periodes, debut, fin)
+    ligne = next((item for item in recap["animateurs"] if item["id"] == animateur_id), None)
+    if ligne is None:
+        return JsonResponse({"error": "Cet animateur n’est pas concerné par la sélection."}, status=404)
+    return JsonResponse(ligne)
+
+
+def _heures_contractuelles(contrat):
+    """Retourne le volume contractuel correspondant au mode de travail."""
+
+    champs = {
+        Contrat.TEMPS_HEBDOMADAIRE: ("heures_hebdomadaires", "hebdomadaires"),
+        Contrat.TEMPS_MENSUEL: ("heures_mensuelles_reference", "mensuelles"),
+        Contrat.TEMPS_ANNUALISE: ("heures_annuelles_reference", "annuelles"),
+    }
+    champ, unite = champs.get(contrat.mode_temps_travail, (None, None))
+    valeur = getattr(contrat, champ, None) if champ else None
+    return (str(valeur), unite) if valeur is not None else (None, unite)
+
+
+def _contrat_a_preparer_dict(contrat):
+    heures, unite_heures = _heures_contractuelles(contrat)
+    return {
+        "id": contrat.id,
+        "type_contrat": contrat.libelle_type,
+        "debut": contrat.date_debut.isoformat() if contrat.date_debut else None,
+        "fin": contrat.date_fin.isoformat() if contrat.date_fin else None,
+        "mode_travail": contrat.get_mode_temps_travail_display(),
+        "heures_contractuelles": heures,
+        "unite_heures_contractuelles": unite_heures,
+        "mode_remuneration": contrat.get_mode_remuneration_display(),
+        "taux_cee": str(contrat.taux_journalier_reference) if contrat.taux_journalier_reference is not None else None,
+        "salaire_mensuel_reference": (
+            str(contrat.salaire_mensuel_reference) if contrat.salaire_mensuel_reference is not None else None
+        ),
+        "statut": contrat.libelle_statut,
+    }
+
+
+def _lignes_contrats_a_preparer(debut, fin, jours_selectionnes, periodes):
+    """Construit les lignes contrats depuis la population exacte du récapitulatif."""
+
+    recap = generer_recapitulatif(
+        debut,
+        fin,
+        jours_selectionnes=jours_selectionnes,
+        periode_ids=[periode.id for periode in periodes] if jours_selectionnes is not None else None,
+    )
+    animateur_ids = list(dict.fromkeys(item["id"] for item in recap["animateurs"]))
+    dernier_jour = fin.date() - datetime.timedelta(days=1)
+    animateurs = prefetch_historiques_statuts(
+        Animateur.objects.filter(pk__in=animateur_ids).prefetch_related(
+            "qualifications",
+            Prefetch("contrats", queryset=Contrat.objects.select_related("type_contrat_ref").order_by("date_debut", "id")),
+        ), date_fin=dernier_jour,
+    )
+    contrats_par_animateur = {
+        animateur.id: [
+            _contrat_a_preparer_dict(contrat)
+            for contrat in animateur.contrats.all()
+            if (contrat.date_debut is None or contrat.date_debut <= dernier_jour)
+            and (contrat.date_fin is None or contrat.date_fin >= debut.date())
+        ]
+        for animateur in animateurs
+    }
+    situations_statut = {
+        animateur.id: situation_statut_pour_date(animateur, dernier_jour)
+        for animateur in animateurs
+    }
+    animateurs_par_id = {animateur.id: animateur for animateur in animateurs}
+    lignes = []
+    for item in recap["animateurs"]:
+        contrats = contrats_par_animateur.get(item["id"], [])
+        etat = "OK" if len(contrats) == 1 else "À créer" if not contrats else "Plusieurs contrats"
+        situation = situations_statut[item["id"]]
+        statuts_periode = [
+            {
+                "nom": statut.statut.nom if statut.statut else None,
+                "date_effet": jour.isoformat(),
+                "source": statut.source,
+                "fiable": statut.fiable,
+            }
+            for jour, statut in situations_statut_pour_periode(
+                animateurs_par_id[item["id"]], debut.date(), dernier_jour
+            )
+        ]
+        lignes.append({
+            "id": item["id"], "nom": item["nom"], "prenom": item["prenom"],
+            "periode_debut": debut.date().isoformat(), "periode_fin": dernier_jour.isoformat(),
+            "jours_prevus": item["jours_affectation"], "heures_prevues": None,
+            "etat_contrat": etat, "contrats": contrats,
+            # ``qualification`` reste temporairement exposé pour les clients
+            # historiques ; le tableau s'appuie exclusivement sur les champs
+            # ``statut`` produits par le résolveur daté canonique.
+            "qualification": situation.statut.nom if situation.statut else None,
+            "qualification_fiable": situation.fiable,
+            "statut": situation.statut.nom if situation.statut else None,
+            "statut_source": situation.source,
+            "statut_fiable": situation.fiable,
+            "statut_date_effet": situation.date_effet.isoformat() if situation.date_effet else None,
+            "statuts_periode": statuts_periode,
+            # Le tableau peut afficher directement ces champs lorsqu'un seul contrat est applicable.
+            "contrat": contrats[0] if len(contrats) == 1 else None,
+        })
+    return lignes
+
+
+def _donnees_contrats_a_preparer(request):
+    debut, fin, jours_selectionnes, periodes, erreur = _selection_recapitulatif(request)
+    if erreur:
+        return None, erreur
+    return {
+        "periode": {
+            "debut": debut.date().isoformat(),
+            "fin": (fin.date() - datetime.timedelta(days=1)).isoformat(),
+            "ids": [periode.id for periode in periodes],
+            "libelles": [periode.libelle_avec_annee for periode in periodes],
+        },
+        "lignes": _lignes_contrats_a_preparer(debut, fin, jours_selectionnes, periodes),
+        "periodes": periodes,
+        "debut": debut.date(),
+        "fin": fin.date() - datetime.timedelta(days=1),
+    }, None
+
+
+def api_contrats_a_preparer(request):
+    """Expose les contrats applicables à la population Temps & paie sélectionnée."""
+
+    donnees, erreur = _donnees_contrats_a_preparer(request)
+    if erreur:
+        return JsonResponse({"error": erreur}, status=400)
+    return JsonResponse({"periode": donnees["periode"], "animateurs": donnees["lignes"]})
+
+
+def _nom_export_contrats(periodes, debut, fin):
+    if len(periodes) == 1:
+        libelle = slugify(periodes[0].nom) or f"{debut:%Y%m%d}_{fin:%Y%m%d}"
+        if str(debut.year) not in libelle:
+            libelle = f"{libelle}_{debut.year}"
+    else:
+        libelle = f"{debut:%Y%m%d}_{fin:%Y%m%d}"
+    return f"contrats_a_preparer_{libelle}.xlsx"
+
+
+def export_contrats_a_preparer_excel(request):
+    """Télécharge les données de l'onglet Contrats à préparer."""
+
+    donnees, erreur = _donnees_contrats_a_preparer(request)
+    if erreur:
+        return HttpResponse(erreur, status=400, content_type="text/plain; charset=utf-8")
+    contenu = generer_contrats_a_preparer_excel(donnees["lignes"])
+    response = HttpResponse(
+        contenu,
+        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    response["Content-Disposition"] = (
+        f'attachment; filename="{_nom_export_contrats(donnees["periodes"], donnees["debut"], donnees["fin"])}"'
+    )
+    return response
 
 
 @require_http_methods(["PUT", "DELETE"])

@@ -9,6 +9,7 @@ from io import BytesIO
 from xml.sax.saxutils import escape as escape_xml
 
 from django.utils import timezone
+from django.utils.formats import date_format
 
 from animateurs.models import Affectation, PeriodeScolaire, ResponsabiliteOperationnelle
 from animateurs.services.flottants import est_groupe_flottants
@@ -240,15 +241,21 @@ def generer_recapitulatif(debut, fin, jours_selectionnes=None, periode_ids=None)
 
     ids_periodes_selectionnees = {int(item) for item in (periode_ids or [])}
     if ids_periodes_selectionnees:
-        periodes_travail = list(PeriodeScolaire.objects.filter(pk__in=ids_periodes_selectionnees))
+        periodes_travail = PeriodeScolaire.objects.filter(pk__in=ids_periodes_selectionnees)
     else:
-        periodes_travail = list(PeriodeScolaire.objects.filter(
-            debut__gte=debut_date, fin__lt=fin_date
-        ))
+        periodes_travail = PeriodeScolaire.objects.filter(
+            debut__lt=fin_date, fin__gte=debut_date
+        )
     activites = activites_temps_travail_pour_periodes(
         periodes_travail,
-        accepter_selection_englobante=not ids_periodes_selectionnees,
+        dates_selectionnees=jours_autorises,
     )
+    # Les participations sont aussi une source de population : aucune
+    # affectation n'est nécessaire pour une réunion ou une préparation saisie.
+    for activite in activites:
+        for participation in activite.participations_chargees:
+            if participation.nombre_jours > 0:
+                animateurs.setdefault(participation.animateur_id, participation.animateur)
     complements = comptabiliser_jours_complementaires(
         animateurs.keys(), jours_par_animateur, activites
     )
@@ -256,7 +263,9 @@ def generer_recapitulatif(debut, fin, jours_selectionnes=None, periode_ids=None)
     lignes = []
     for animateur in animateurs.values():
         jours_totaux = jours_par_animateur[animateur.id]
-        if not jours_totaux:
+        if not jours_totaux and not (
+            complements[animateur.id]["reunion"] or complements[animateur.id]["preparation"]
+        ):
             continue
         ventilation = []
         for centre in centres_tries:
@@ -335,16 +344,34 @@ def _euros_pdf(valeur):
     return f"{Decimal(valeur):,.2f} €".replace(",", " ").replace(".", ",")
 
 
+def _primes_detail_affiche(animateur):
+    """Formate la ventilation déjà calculée des primes pour un export PDF."""
+
+    total = Decimal(str(animateur.get("montant_primes_preparees", "0") or "0"))
+    par_type = {}
+    for prime in animateur.get("attributions_primes", []):
+        nom = prime.get("nom") or "Prime"
+        montant = prime.get("montant_total")
+        if montant is None:
+            continue
+        par_type[nom] = par_type.get(nom, Decimal("0.00")) + Decimal(str(montant))
+    if not par_type:
+        return _euros_pdf(total) if total else "—"
+    details = [f"{nom} : {_euros_pdf(montant)}" for nom, montant in par_type.items()]
+    details.append(f"Total primes : {_euros_pdf(total)}")
+    return "\n".join(details)
+
+
 ENTETES_PREPARATION_PAIE = [
     "Animateur", "Affectations", "Réunions", "Télétravail / préparation",
-    "Total jours", "Base CEE", "CP CEE", "Salaire mensuel de référence",
+    "Total jours", "Base CEE", "CP CEE", "Salaire contractuel applicable",
     "Primes", "Total préparé",
 ]
 
 
 def _total_prepare_affiche(animateur):
     if animateur.get("salaire_mensuel_a_calculer") or (
-        animateur.get("salaire_mensuel_reference") is not None
+        animateur.get("montant_mensuel_calcul") is not None
         and animateur.get("salaire_mensuel_calcule") is not True
     ):
         return "À calculer"
@@ -358,9 +385,51 @@ def _total_prepare_affiche(animateur):
     return "Incomplet" if animateur.get("etat_preparation") == "incomplet" else "—"
 
 
-def lignes_recapitulatif_paie(recap):
-    """Construit le même tableau agrégé que l'onglet Totaux par animateur."""
-    lignes = [ENTETES_PREPARATION_PAIE]
+def _total_brut_pdf(animateur):
+    montant = animateur.get("total_brut_a_payer")
+    if animateur.get("paie_habituelle") and montant in (None, 0):
+        return "Paie habituelle"
+    return _euros_pdf(Decimal(str(montant))) if montant is not None else "À calculer"
+
+
+def _taux_cee_pdf(animateur):
+    if not animateur.get("cee_applicable"):
+        return "—"
+    taux = dict.fromkeys(
+        _euros_pdf(detail["taux"]) for detail in animateur.get("details_cee", [])
+        if detail.get("taux") is not None
+    )
+    return " / ".join(taux) or "—"
+
+
+def _information_remuneration_mensuelle_pdf(animateur):
+    """Présente les références déjà calculées, comme Info rémunération mensuelle."""
+    informations = []
+    for reference in animateur.get("remunerations_mensuelles", []):
+        debut = datetime.date.fromisoformat(reference["date_debut"])
+        fin = datetime.date.fromisoformat(reference["date_fin"])
+        informations.append(
+            date_format(debut, "F Y").capitalize()
+            if (debut.year, debut.month) == (fin.year, fin.month)
+            else f"{debut:%d/%m/%Y} → {fin:%d/%m/%Y}"
+        )
+        minimum = reference.get("minimum_calcule")
+        retenu = reference.get("montant_retenu")
+        if minimum is not None:
+            informations.append(f"Minimum légal : {_euros_pdf(minimum)}")
+        if minimum is None or retenu is None or Decimal(str(retenu)) != Decimal(str(minimum)):
+            base = _euros_pdf(retenu) if retenu is not None else "—"
+            informations.append(f"Base retenue : {base}")
+    return "\n".join(informations) or "—"
+
+
+def lignes_recapitulatif_paie(recap, *, pour_pdf=False):
+    """Présente les données préparées ; conserve le format Excel existant."""
+    entetes = list(ENTETES_PREPARATION_PAIE)
+    if pour_pdf:
+        entetes[7] = "Info rémunération mensuelle"
+        entetes[-1] = "Total brut à payer"
+    lignes = [entetes]
     animateurs = sorted(
         recap["animateurs"],
         key=lambda item: (item["nom"].casefold(), item["prenom"].casefold()),
@@ -372,26 +441,38 @@ def lignes_recapitulatif_paie(recap):
             str(animateur["jours_preparation"]), str(animateur["jours_travailles"]),
             _euros_pdf(animateur.get("base_cee", 0)),
             _euros_pdf(animateur.get("indemnite_cp_cee", 0)),
-            _euros_pdf(animateur.get("salaire_mensuel_reference"))
-            if animateur.get("salaire_mensuel_reference") is not None else "—",
-            _euros_pdf(animateur.get("montant_primes_preparees", 0)),
-            _total_prepare_affiche(animateur),
+            _information_remuneration_mensuelle_pdf(animateur) if pour_pdf else (
+                _euros_pdf(animateur.get("salaire_mensuel_reference"))
+                if animateur.get("salaire_mensuel_reference") is not None else "—"
+            ),
+            _primes_detail_affiche(animateur) if pour_pdf else _euros_pdf(animateur.get("montant_primes_preparees", 0)),
+            _total_brut_pdf(animateur) if pour_pdf else _total_prepare_affiche(animateur),
         ])
-    references_mensuelles = [
-        item for item in animateurs if item.get("salaire_mensuel_reference") is not None
-    ]
-    total_mensuel = (
-        sum((Decimal(item["base_mensuelle_reference"]) for item in references_mensuelles), Decimal("0"))
-        if references_mensuelles
-        and all(item.get("base_mensuelle_reference") is not None for item in references_mensuelles)
-        else None
-    )
-    total_prepare_export = sum(
-        (Decimal(item["total_prepare"]) for item in animateurs
-         if item.get("total_prepare") is not None
-         and _total_prepare_affiche(item) not in {"À calculer", "Paie habituelle", "Incomplet", "—"}),
-        Decimal("0"),
-    )
+    total_mensuel = None
+    if pour_pdf:
+        # Additionner les montants finaux, sans filtrage sur les anciens états
+        # ni recalcul de salaire, de CP ou de primes dans l'export.
+        total_prepare_export = sum(
+            (Decimal(str(item["total_brut_a_payer"])) for item in animateurs
+             if item.get("total_brut_a_payer") is not None),
+            Decimal("0"),
+        )
+    else:
+        references_mensuelles = [
+            item for item in animateurs if item.get("montant_mensuel_calcul") is not None
+        ]
+        total_mensuel = (
+            sum((Decimal(item["base_mensuelle_reference"]) for item in references_mensuelles), Decimal("0"))
+            if references_mensuelles
+            and all(item.get("base_mensuelle_reference") is not None for item in references_mensuelles)
+            else None
+        )
+        total_prepare_export = sum(
+            (Decimal(item["total_prepare"]) for item in animateurs
+             if item.get("total_prepare") is not None
+             and _total_prepare_affiche(item) not in {"À calculer", "Paie habituelle", "Incomplet", "—"}),
+            Decimal("0"),
+        )
     lignes.append([
         "TOTAL",
         str(sum(Decimal(str(item["jours_affectation"])) for item in animateurs)),
@@ -400,7 +481,7 @@ def lignes_recapitulatif_paie(recap):
         str(recap["total_jours"]),
         _euros_pdf(sum((Decimal(item.get("base_cee", "0")) for item in animateurs), Decimal("0"))),
         _euros_pdf(sum((Decimal(item.get("indemnite_cp_cee", "0")) for item in animateurs), Decimal("0"))),
-        _euros_pdf(total_mensuel) if total_mensuel is not None else "—",
+        _euros_pdf(total_mensuel) if not pour_pdf and total_mensuel is not None else "—",
         _euros_pdf(recap.get("total_primes_preparees", 0)),
         _euros_pdf(total_prepare_export),
     ])
@@ -517,14 +598,14 @@ def generer_recapitulatif_paie_pdf(recap, debut: datetime.date, fin: datetime.da
         spaceAfter=5 * mm,
     )
 
-    lignes_source = lignes_recapitulatif_paie(recap)
+    lignes_source = lignes_recapitulatif_paie(recap, pour_pdf=True)
     animateurs = sorted(
         recap["animateurs"],
         key=lambda item: (item["nom"].casefold(), item["prenom"].casefold()),
     )
     entetes_pdf = [
         "Animateur", "Contrat", "Affectations", "Réunions", "Télétravail /<br/>préparation",
-        "Total jours", "Base CEE", "CP CEE", "Salaire mensuel<br/>de référence", "Primes", "Total préparé",
+        "Total jours", "Taux / jour", "Base CEE", "CP CEE", "Info rémunération<br/>mensuelle", "Primes", "Total brut à payer",
     ]
     lignes = [[Paragraph(item, pdf_header_style) for item in entetes_pdf]]
     for index, animateur in enumerate(animateurs, start=1):
@@ -532,14 +613,18 @@ def generer_recapitulatif_paie_pdf(recap, debut: datetime.date, fin: datetime.da
         lignes.append([
             Paragraph(_identite_pdf(animateur), pdf_cell_style),
             Paragraph(escape_xml(_contract_label_pdf(animateur)), pdf_cell_style),
-            *source[1:],
+            *source[1:5],
+            Paragraph(escape_xml(_taux_cee_pdf(animateur)), pdf_cell_style),
+            *source[5:7],
+            Paragraph(escape_xml(source[7]).replace("\n", "<br/>"), pdf_cell_style),
+            *source[8:],
         ])
     total_source = lignes_source[-1]
-    lignes.append([total_source[0], "", *total_source[1:]])
+    lignes.append([total_source[0], "", *total_source[1:5], "", *total_source[5:]])
 
     tableau = Table(
         lignes,
-        colWidths=[39 * mm, 17 * mm, 14 * mm, 14 * mm, 23 * mm, 15 * mm, 19 * mm, 17 * mm, 29 * mm, 18 * mm, 25 * mm],
+        colWidths=[39 * mm, 17 * mm, 14 * mm, 14 * mm, 23 * mm, 15 * mm, 21 * mm, 19 * mm, 17 * mm, 29 * mm, 18 * mm, 25 * mm],
         repeatRows=1,
     )
     style_tableau = [
@@ -648,7 +733,7 @@ def generer_recapitulatif_excel(recap, debut: datetime.date, fin: datetime.date)
     preparation = classeur.create_sheet("Préparation contrats")
     preparation.append([
         "Animateur", "Contrat", "Base CEE", "Indemnité CP CEE",
-        "Salaire mensuel de référence", "Primes attribuées", "Total préparé",
+        "Salaire contractuel applicable", "Primes attribuées", "Total préparé",
         "État", "Alertes / informations",
     ])
     for animateur in recap["animateurs"]:
@@ -684,6 +769,77 @@ def generer_recapitulatif_excel(recap, debut: datetime.date, fin: datetime.date)
     for cellule in feuille[feuille.max_row]:
         cellule.font = Font(bold=True)
 
+    sortie = BytesIO()
+    classeur.save(sortie)
+    return sortie.getvalue()
+
+
+def generer_contrats_a_preparer_excel(lignes) -> bytes:
+    """Crée l'export de lecture des contrats applicables à une sélection."""
+
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    contrats = [contrat for ligne in lignes for contrat in ligne["contrats"]]
+    afficher_mode_travail = any(
+        contrat.get("mode_travail") and contrat["mode_travail"] != "Non renseigné"
+        for contrat in contrats
+    )
+    afficher_volume = any(contrat.get("heures_contractuelles") is not None for contrat in contrats)
+    afficher_heures_prevues = any(ligne.get("heures_prevues") is not None for ligne in lignes)
+    colonnes = [
+        ("nom", "Nom", 18), ("prenom", "Prénom", 18), ("type_contrat", "Type de contrat", 22),
+        ("debut", "Début", 13), ("fin", "Fin", 13),
+    ]
+    if afficher_mode_travail:
+        colonnes.append(("mode_travail", "Mode de travail", 20))
+    if afficher_volume:
+        colonnes.append(("heures_contractuelles", "Volume horaire contractuel", 24))
+    colonnes.extend([
+        ("mode_remuneration", "Mode de rémunération", 30), ("taux_cee", "Taux CEE", 14),
+        ("salaire_mensuel_reference", "Salaire mensuel de référence", 28), ("jours_prevus", "Jours prévus", 14),
+    ])
+    if afficher_heures_prevues:
+        colonnes.append(("heures_prevues", "Heures prévues", 16))
+    colonnes.append(("etat_contrat", "État contrat", 20))
+    classeur = Workbook()
+    feuille = classeur.active
+    feuille.title = "Contrats à préparer"
+    feuille.append([libelle for _, libelle, _ in colonnes])
+    for cellule in feuille[1]:
+        cellule.font = Font(bold=True, color="FFFFFF")
+        cellule.fill = PatternFill("solid", fgColor="4F6D7A")
+
+    def valeurs(ligne, cle):
+        contrats = ligne["contrats"]
+        if not contrats:
+            return None
+        if cle in ("debut", "fin") and len(contrats) == 1 and contrats[0].get(cle):
+            return datetime.date.fromisoformat(contrats[0][cle])
+        resultat = []
+        for contrat in contrats:
+            valeur = contrat.get(cle)
+            if cle == "heures_contractuelles" and valeur is not None:
+                valeur = f"{valeur} h {contrat.get('unite_heures_contractuelles') or ''}".strip()
+            resultat.append(valeur or "—")
+        return "\n".join(resultat)
+
+    for ligne in lignes:
+        feuille.append([
+            ligne[cle] if cle in ("nom", "prenom", "jours_prevus", "heures_prevues", "etat_contrat") else valeurs(ligne, cle)
+            for cle, _, _ in colonnes
+        ])
+    feuille.freeze_panes = "A2"
+    feuille.auto_filter.ref = feuille.dimensions
+    for index, (_, _, largeur) in enumerate(colonnes, start=1):
+        feuille.column_dimensions[get_column_letter(index)].width = largeur
+    for ligne in feuille.iter_rows(min_row=2):
+        for cellule in ligne:
+            cellule.alignment = Alignment(wrap_text=True, vertical="top")
+        for cellule in ligne:
+            if isinstance(cellule.value, datetime.date):
+                cellule.number_format = "DD/MM/YYYY"
     sortie = BytesIO()
     classeur.save(sortie)
     return sortie.getvalue()

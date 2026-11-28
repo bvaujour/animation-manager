@@ -19,7 +19,9 @@ from animateurs.models import (
     Qualification,
 )
 from animateurs.services.parametres import get_parametres_structure, taux_cee_pour_date
-from animateurs.services.statuts import situation_statut_pour_date, statut_actuel, statut_pour_date
+from animateurs.services.statuts import (
+    prefetch_historiques_statuts, situation_statut_pour_date, statut_actuel, statut_pour_date,
+)
 from animateurs.tests.base import ConnexionTestCase
 from animateurs.views_formations import _attribuer_qualifications_presentes
 
@@ -67,6 +69,102 @@ class HistoriqueStatutServiceTests(TestCase):
         self.assertEqual(situation.statut, self.stagiaire)
         self.assertEqual(situation.source, "fallback_actuel")
         self.assertFalse(situation.fiable)
+
+    def test_reprise_technique_du_meme_statut_ne_masque_pas_la_saisie_fiable(self):
+        HistoriqueStatutAnimateur.objects.create(
+            animateur=self.animateur, statut=self.stagiaire, date_effet=datetime.date(2026, 7, 1)
+        )
+        HistoriqueStatutAnimateur.objects.create(
+            animateur=self.animateur, statut=self.stagiaire, date_effet=datetime.date(2026, 8, 18),
+            origine=HistoriqueStatutAnimateur.ORIGINE_REPRISE, date_effet_incertaine=True,
+        )
+
+        situation = situation_statut_pour_date(self.animateur, datetime.date(2026, 10, 1))
+
+        self.assertEqual(situation.statut, self.stagiaire)
+        self.assertTrue(situation.fiable)
+
+    def test_continuite_des_reprises_avec_et_sans_prechargement(self):
+        # X fiable, Y éventuel, puis une ou plusieurs reprises X incertaines.
+        for contradiction in (None, "fiable", "incertaine"):
+            for nombre_reprises in (1, 2):
+                with self.subTest(contradiction=contradiction, reprises=nombre_reprises):
+                    animateur = Animateur.objects.create(
+                        prenom=f"Test {contradiction} {nombre_reprises}", nom="Continuité",
+                    )
+                    for mois in (1, 2):
+                        HistoriqueStatutAnimateur.objects.create(
+                            animateur=animateur, statut=self.stagiaire,
+                            date_effet=datetime.date(2026, mois, 1),
+                        )
+                    if contradiction:
+                        HistoriqueStatutAnimateur.objects.create(
+                            animateur=animateur, statut=self.diplome,
+                            date_effet=datetime.date(2026, 3, 1),
+                            origine=(HistoriqueStatutAnimateur.ORIGINE_MANUELLE
+                                     if contradiction == "fiable"
+                                     else HistoriqueStatutAnimateur.ORIGINE_REPRISE),
+                            date_effet_incertaine=contradiction == "incertaine",
+                        )
+                    for mois in range(5, 5 + nombre_reprises):
+                        reprise = HistoriqueStatutAnimateur.objects.create(
+                            animateur=animateur, statut=self.stagiaire,
+                            date_effet=datetime.date(2026, mois, 1),
+                            origine=HistoriqueStatutAnimateur.ORIGINE_REPRISE,
+                            date_effet_incertaine=True,
+                        )
+                    # Une saisie future préchargée ne doit pas intervenir.
+                    HistoriqueStatutAnimateur.objects.create(
+                        animateur=animateur, statut=self.diplome,
+                        date_effet=datetime.date(2026, 12, 1),
+                    )
+                    precharge = prefetch_historiques_statuts(
+                        Animateur.objects.filter(pk=animateur.pk),
+                    ).get()
+                    for cible in (animateur, precharge):
+                        situation = situation_statut_pour_date(cible, datetime.date(2026, 7, 1))
+                        self.assertEqual(situation.statut, self.stagiaire)
+                        self.assertEqual(situation.fiable, contradiction is None)
+                        self.assertEqual(
+                            situation.source,
+                            HistoriqueStatutAnimateur.ORIGINE_REPRISE if contradiction
+                            else HistoriqueStatutAnimateur.ORIGINE_MANUELLE,
+                        )
+                        self.assertEqual(
+                            situation.date_effet,
+                            reprise.date_effet if contradiction else datetime.date(2026, 2, 1),
+                        )
+
+    def test_saisie_manuelle_recente_prioritaire_sur_reprise_et_qualifications(self):
+        for mois, statut, incertaine in (
+            (1, self.stagiaire, False),
+            (3, self.diplome, False),
+            (5, self.stagiaire, True),
+            (6, self.diplome, False),
+        ):
+            HistoriqueStatutAnimateur.objects.create(
+                animateur=self.animateur, statut=statut,
+                date_effet=datetime.date(2026, mois, 1),
+                origine=(HistoriqueStatutAnimateur.ORIGINE_REPRISE if incertaine
+                         else HistoriqueStatutAnimateur.ORIGINE_MANUELLE),
+                date_effet_incertaine=incertaine,
+            )
+        self.animateur.qualifications.set([self.stagiaire])
+        situation = situation_statut_pour_date(self.animateur, datetime.date(2026, 7, 1))
+        self.assertEqual(situation.statut, self.diplome)
+        self.assertTrue(situation.fiable)
+        self.assertEqual(situation.source, HistoriqueStatutAnimateur.ORIGINE_MANUELLE)
+        self.assertEqual(situation.date_effet, datetime.date(2026, 6, 1))
+
+    def test_fallback_par_diplome_sans_historique_reste_inchange(self):
+        bafa = Qualification.objects.create(nom="BAFA", statut=self.diplome)
+        self.animateur.qualifications.add(bafa)
+        situation = situation_statut_pour_date(self.animateur, datetime.date(2026, 7, 1))
+        self.assertEqual(situation.statut, self.diplome)
+        self.assertEqual(situation.source, "fallback_actuel")
+        self.assertFalse(situation.fiable)
+        self.assertIsNone(situation.date_effet)
+        self.assertFalse(self.animateur.historique_statuts.exists())
 
     def test_changement_futur_ne_modifie_pas_prematurement_le_statut_actuel(self):
         aujourd_hui = timezone.localdate()

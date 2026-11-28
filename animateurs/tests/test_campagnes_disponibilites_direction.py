@@ -4,6 +4,7 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 
 from animateurs.models import (
     Animateur, CampagneDisponibilite, DemandeDisponibilite, Disponibilite,
@@ -136,9 +137,11 @@ class CampagnesDisponibilitesDirectionTests(TestCase):
         periscolaire, _ = TypeAccueil.objects.get_or_create(
             code=TypeAccueil.PERISCOLAIRE, defaults={"nom": "Périscolaire", "ordre": 2}
         )
+        debut_scolaire = timezone.localdate() + datetime.timedelta(days=30)
+        debut_scolaire -= datetime.timedelta(days=debut_scolaire.weekday())
         scolaire = PeriodeScolaire.objects.create(
             nom="Rentrée → Toussaint", annee_scolaire="2026-2027", zone="A",
-            debut=datetime.date(2026, 11, 2), fin=datetime.date(2026, 11, 6),
+            debut=debut_scolaire, fin=debut_scolaire + datetime.timedelta(days=4),
             type_accueil=periscolaire,
         )
         campagne = self._creer_brouillon()

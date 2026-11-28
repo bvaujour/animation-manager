@@ -13,6 +13,7 @@
         <button class="tab-btn" data-recap-tab="paie" type="button" role="tab" aria-selected="false"><span class="tab-label-full">Prime</span><span class="tab-label-short">Prime</span></button>
         <button class="tab-btn" data-recap-tab="centres" type="button" role="tab" aria-selected="false"><span class="tab-label-full">Jours et paie par centre</span><span class="tab-label-short">Par centre</span></button>
         <button class="tab-btn" data-recap-tab="totaux" type="button" role="tab" aria-selected="false"><span class="tab-label-full">Totaux par animateur</span><span class="tab-label-short">Par animateur</span></button>
+        <button class="tab-btn" data-recap-tab="contrats-a-preparer" type="button" role="tab" aria-selected="false"><span class="tab-label-full">Contrats à préparer</span><span class="tab-label-short">Contrats</span></button>
     </div>
 
     {% include "partials/_temps_travail_panel.html" %}
@@ -51,6 +52,16 @@
             <button id="cancel-payroll-primes" class="btn btn-secondary" type="button" disabled>Annuler les modifications</button>
             <button id="save-payroll-primes" class="btn btn-primary" type="button" disabled>Valider les primes</button>
         </div>
+    </section>
+
+    <section class="ui-card ui-section recap-card recap-tab-panel" data-recap-panel="contrats-a-preparer" hidden aria-labelledby="recap-contrats-title">
+        <div class="ui-section-heading section-header">
+            <div>
+                <h2 id="recap-contrats-title">Contrats à préparer</h2>
+                <p>Contrats applicables aux animateurs prévus sur la période sélectionnée.</p>
+            </div>
+        </div>
+        <div id="recap-contracts-to-prepare" class="recap-table-wrap"></div>
     </section>
 </main>
 {% endblock %}

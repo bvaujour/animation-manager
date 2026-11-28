@@ -1,5 +1,6 @@
 """Historique daté des statuts et compatibilité avec les qualifications."""
 
+import datetime
 from dataclasses import dataclass
 import unicodedata
 
@@ -68,6 +69,24 @@ def situation_statut_pour_date(animateur, date):
     else:
         entree = next((item for item in historique_prefetch if item.date_effet <= date), None)
     if entree:
+        # Une reprise ne peut hériter d'une saisie fiable que dans une suite
+        # continue du même statut. Un statut différent, même incertain,
+        # interrompt cette continuité et interdit de chercher plus loin.
+        if entree.date_effet_incertaine:
+            historiques = historique_prefetch if historique_prefetch is not None else (
+                animateur.historique_statuts.select_related("statut")
+                .filter(date_effet__lte=date).order_by("-date_effet", "-id")
+            )
+            for item in historiques:
+                if item.date_effet >= entree.date_effet:
+                    continue
+                if item.statut_id != entree.statut_id:
+                    break
+                if not item.date_effet_incertaine:
+                    return SituationStatut(
+                        statut=entree.statut, source=item.origine,
+                        fiable=True, date_effet=item.date_effet,
+                    )
         return SituationStatut(
             statut=entree.statut,
             source=entree.origine,
@@ -80,6 +99,28 @@ def situation_statut_pour_date(animateur, date):
 
 def statut_pour_date(animateur, date):
     return situation_statut_pour_date(animateur, date).statut
+
+
+def situations_statut_pour_periode(animateur, debut, fin):
+    """Retourne les seuls changements de statut effectifs sur une période.
+
+    Les consommateurs d'une période ne doivent ni choisir arbitrairement le
+    statut de début ou de fin, ni recréer leur propre règle de résolution.
+    Chaque élément contient la date à partir de laquelle le statut affiché
+    devient applicable dans la sélection et la ``SituationStatut`` canonique.
+    """
+
+    resultats = []
+    jour = debut
+    statut_precedent = object()
+    while jour <= fin:
+        situation = situation_statut_pour_date(animateur, jour)
+        statut_id = situation.statut.id if situation.statut is not None else None
+        if statut_id != statut_precedent:
+            resultats.append((jour, situation))
+            statut_precedent = statut_id
+        jour += datetime.timedelta(days=1)
+    return resultats
 
 
 def statut_actuel(animateur):

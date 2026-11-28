@@ -4,7 +4,7 @@ import datetime
 from collections import defaultdict
 from decimal import Decimal
 
-from django.db.models import Prefetch
+from django.db.models import Prefetch, Q
 from django.utils import timezone
 
 from animateurs.models import (
@@ -66,30 +66,38 @@ def intervalles_travail_pour_animateur(animateur, debut, fin):
     return fusionner_intervalles_travail(intervalles)
 
 
-def activites_temps_travail_pour_periodes(periodes, *, accepter_selection_englobante=False):
+def activites_temps_travail_pour_periodes(
+    periodes, *, accepter_selection_englobante=False, dates_selectionnees=None,
+):
     """Charge les activités du même contexte de périodes que Temps de travail.
 
-    Une plage libre de Paie ne transporte pas les identifiants sélectionnés par
-    l'écran Temps de travail. Dans ce cas seulement, une activité enregistrée
-    sur une sélection englobante est retenue (par exemple juillet + août pour
-    un récapitulatif limité à juillet). La sélection englobante la plus proche
-    évite de reprendre une saisie créée pour une seule semaine.
+    L'éditeur Temps de travail conserve sa sélection exacte. Le récapitulatif
+    fournit les dates sélectionnées : il agrège alors les activités liées à
+    au moins une période concernée OU les réunions datées dans la sélection.
+    Le rattachement prime donc aussi pour une réunion hors vacances et pour
+    une préparation sans date. Une activité n'est chargée qu'une seule fois.
     """
 
-    ids = {periode.id for periode in periodes}
-    if not ids:
-        return []
+    if dates_selectionnees is None:
+        ids = {periode.id for periode in periodes}
+        if not ids:
+            return []
     participations = ParticipationTravailComplementaire.objects.select_related(
         "animateur"
     ).order_by("animateur__prenom", "animateur__nom", "animateur_id")
+    filtre = Q(periodes__in=periodes)
+    if dates_selectionnees is not None:
+        filtre |= Q(type=ActiviteTravailComplementaire.TYPE_REUNION, date__in=dates_selectionnees)
     candidates = list(
-        ActiviteTravailComplementaire.objects.filter(periodes__in=periodes)
+        ActiviteTravailComplementaire.objects.filter(filtre)
         .prefetch_related(
             Prefetch("periodes", to_attr="periodes_chargees"),
             Prefetch("participations", queryset=participations, to_attr="participations_chargees"),
         )
         .distinct()
     )
+    if dates_selectionnees is not None:
+        return candidates
     signatures = {
         activite.id: frozenset(item.id for item in activite.periodes_chargees)
         for activite in candidates

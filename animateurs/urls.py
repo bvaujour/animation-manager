@@ -77,6 +77,8 @@ from .views import (
     api_attributions_primes,
     api_attribution_prime_detail,
     api_recapitulatif,
+    api_recapitulatif_animateur,
+    api_contrats_a_preparer,
     api_reunion_detail,
     api_reunions,
     api_mon_centre_affectation,
@@ -108,6 +110,7 @@ from .views import (
     formations,
       export_recapitulatif_paie_pdf,
       export_recapitulatif_excel,
+      export_contrats_a_preparer_excel,
     gestion,
     gestion_annees_scolaires,
     mes_disponibilites,
@@ -230,7 +233,7 @@ urlpatterns = [
     path("employes/nouveau/", direction_requise(employe_detail), name="employe_nouveau"),
     path("employes/<int:animateur_id>/", direction_requise(employe_detail), name="employe_detail"),
     path("recapitulatif/", direction_requise(recapitulatif), name="recapitulatif"),
-      path(
+    path(
         "recapitulatif/export.xlsx",
         direction_requise(export_recapitulatif_excel),
         name="export_recapitulatif_excel",
@@ -240,6 +243,11 @@ urlpatterns = [
         direction_requise(export_recapitulatif_paie_pdf),
         name="export_recapitulatif_paie_pdf",
     ),
+      path(
+        "recapitulatif/contrats-a-preparer.xlsx",
+        direction_requise(export_contrats_a_preparer_excel),
+        name="export_contrats_a_preparer_excel",
+      ),
     path("sorties/", direction_requise(sorties), name="sorties"),
     path("sorties/<int:sortie_id>/", direction_requise(sortie_detail), name="sortie_detail"),
     path("api/sorties/", direction_requise_api(api_sorties), name="api_sorties"),
@@ -436,6 +444,16 @@ urlpatterns = [
         name="api_statut_preparation_semaine",
     ),
     path("api/recapitulatif/", direction_requise_api(api_recapitulatif), name="api_recapitulatif"),
+    path(
+        "api/recapitulatif/animateurs/<int:animateur_id>/",
+        direction_requise_api(api_recapitulatif_animateur),
+        name="api_recapitulatif_animateur",
+    ),
+    path(
+        "api/recapitulatif/contrats-a-preparer/",
+        direction_requise_api(api_contrats_a_preparer),
+        name="api_contrats_a_preparer",
+    ),
     path("api/recapitulatif/prime-journaliere/", direction_requise_api(api_prime_journaliere), name="api_prime_journaliere"),
     path("api/recapitulatif/primes/", direction_requise_api(api_attributions_primes), name="api_attributions_primes"),
     path(

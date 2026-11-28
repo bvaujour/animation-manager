@@ -63,6 +63,18 @@ class RecapitulatifDashboardTests(ConnexionTestCase):
         self.assertEqual(julie["jours_travailles"], 2)
         self.assertEqual(sam["jours_travailles"], 1)
 
+    def test_api_recapitulatif_animateur_relit_une_ligne_en_json(self):
+        self._affecter(self.julie, datetime.date(2026, 7, 6))
+
+        response = self.client.get(
+            reverse("api_recapitulatif_animateur", args=[self.julie.id])
+            + "?date_debut=2026-07-06&date_fin=2026-07-12"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"].split(";")[0], "application/json")
+        self.assertEqual(response.json()["id"], self.julie.id)
+
     def test_une_date_ne_compte_quune_fois_par_animateur(self):
         self._affecter(self.julie, datetime.date(2026, 7, 6))
         autre_groupe = Evenement.objects.create(
@@ -217,7 +229,14 @@ class RecapitulatifDashboardTests(ConnexionTestCase):
         self.assertNotIn('${result.jours_travailles}${details', javascript)
         self.assertIn("segment.contrat_date_debut || segment.date_debut", javascript)
         self.assertIn("segment.contrat_date_fin || segment.date_fin", javascript)
-        self.assertIn("Référence mensuelle</span>", javascript)
+        self.assertIn("Montant mensuel de calcul</span>", javascript)
+        self.assertIn("function salaireContractuelCell(animateur)", javascript)
+        self.assertIn("Base retenue", javascript)
+        self.assertIn("remunerations_mensuelles", javascript)
+        self.assertIn("Minimum légal", javascript)
+        self.assertIn("Total brut à payer", javascript)
+        self.assertIn("function statutCell(animateur)", javascript)
+        self.assertIn("Statut non renseigné", javascript)
         self.assertIn('if (type === "apprentissage") return "Apprentissage";', javascript)
         self.assertNotIn('if (type === "apprentissage") return "Apprentissage / alternance";', javascript)
         self.assertIn("paie-pay-block paie-pay-block--reference", javascript)
@@ -229,7 +248,8 @@ class RecapitulatifDashboardTests(ConnexionTestCase):
         self.assertIn('class="contract-type-badge"', javascript)
         self.assertIn('<strong>${escapeHtml(animateur.nom)}</strong> ${escapeHtml(animateur.prenom)}', javascript)
         self.assertIn("function totalPrepareLabel(animateur)", javascript)
-        self.assertIn('return "Paie habituelle";', javascript)
+        self.assertIn("const montant = animateur.total_brut_a_payer;", javascript)
+        self.assertNotIn('return escapeHtml(animateur.etat_preparation', javascript)
         self.assertIn(".payroll-alert--verification", css)
         self.assertIn(".paie-pay-block--reference .paie-cell-main{color:var(--color-danger", css)
         self.assertIn("@media (max-width:799px)", css)
@@ -639,6 +659,7 @@ class RecapitulatifDashboardTests(ConnexionTestCase):
                 "jours_reunion": 0, "jours_preparation": 0, "jours_travailles": 10,
                 "base_cee": "0.00", "indemnite_cp_cee": "0.00",
                 "salaire_mensuel_reference": None, "base_mensuelle_reference": None,
+                "montant_mensuel_calcul": None,
                 "montant_primes_preparees": "0.00", "total_prepare": "0.00",
                 "etat_preparation": "pret", "paie_habituelle": False,
                 "alertes_paie": [], **champs,
@@ -667,7 +688,7 @@ class RecapitulatifDashboardTests(ConnexionTestCase):
                 ),
                 ligne(
                     "Ambre", "BAIN", salaire_mensuel_reference="900.00",
-                    base_mensuelle_reference="900.00", total_prepare="900.00",
+                    montant_mensuel_calcul="900.00", base_mensuelle_reference="900.00", total_prepare="900.00",
                 ),
                 ligne(
                     "Paul", "PERMANENT", paie_habituelle=True,
@@ -716,7 +737,7 @@ class RecapitulatifDashboardTests(ConnexionTestCase):
         self.assertEqual(classeur.sheetnames, ["Totaux paie", "Détail par centre", "Préparation contrats"])
         self.assertEqual(classeur["Totaux paie"]["A3"].value, "Martin Julie")
         self.assertEqual(classeur["Totaux paie"]["F2"].value, "Base CEE")
-        self.assertEqual(classeur["Totaux paie"]["H2"].value, "Salaire mensuel de référence")
+        self.assertEqual(classeur["Totaux paie"]["H2"].value, "Salaire contractuel applicable")
         self.assertNotIn("Paie par jour", [cell.value for cell in classeur["Totaux paie"][2]])
 
     def test_exports_acceptent_la_meme_plage_calendaire_inclusive(self):
@@ -756,7 +777,7 @@ class RecapitulatifDashboardTests(ConnexionTestCase):
         ])
         self.assertEqual(lignes[0], [
             "Animateur", "Affectations", "Réunions", "Télétravail / préparation",
-            "Total jours", "Base CEE", "CP CEE", "Salaire mensuel de référence",
+            "Total jours", "Base CEE", "CP CEE", "Salaire contractuel applicable",
             "Primes", "Total préparé",
         ])
         self.assertEqual(julie["jours_travailles"], 10)
@@ -764,7 +785,7 @@ class RecapitulatifDashboardTests(ConnexionTestCase):
         self.assertNotIn("0.125", " ".join(lignes[1]))
         self.assertFalse(any("Semaine" in cellule for ligne in lignes for cellule in ligne))
 
-    def test_totaux_reutilisent_les_complements_temps_travail_dune_selection_englobante(self):
+    def test_totaux_agregent_les_activites_distinctes_liees_aux_periodes(self):
         seconde = creer_periode(debut=datetime.date(2026, 7, 13), nom="Été — Semaine 2")
         troisieme = creer_periode(debut=datetime.date(2026, 7, 20), nom="Été — Semaine 3")
         quatrieme = creer_periode(debut=datetime.date(2026, 7, 27), nom="Été — Semaine 4")
@@ -809,14 +830,16 @@ class RecapitulatifDashboardTests(ConnexionTestCase):
         data = self.client.get(reverse("api_recapitulatif"), {
             "date_debut": "2026-07-01", "date_fin": "2026-07-31",
         }).json()
-        temps = self.client.get(reverse("api_temps_travail"), {
+        # Une activité distincte rattachée à une seule semaine compte aussi.
+        # Le libellé « Ancienne sélection » ne l'annule pas : elle est saisie.
+        temps = self.client.get(reverse("api_recapitulatif"), {
             "periode_ids": ",".join(str(item.id) for item in selection_complete),
         }).json()
         par_nom = {item["prenom"]: item for item in data["animateurs"]}
-        synthese = {item["prenom"]: item for item in temps["synthese"]}
+        synthese = {item["prenom"]: item for item in temps["animateurs"]}
         attendus = {
             "Ambre": (18, 1, 0, 19), "Ange": (10, 1, 0, 11),
-            "Cassidy": (18, 1, 0, 19), "Jordan": (7, 0, 3, 10),
+            "Cassidy": (18, 1, 0, 19), "Jordan": (7, 0, 4, 11),
         }
         for prenom, attendu in attendus.items():
             ligne = par_nom[prenom]
@@ -826,10 +849,10 @@ class RecapitulatifDashboardTests(ConnexionTestCase):
             ), attendu)
             self.assertEqual(ligne["jours_reunion"], synthese[prenom]["jours_reunion"])
             self.assertEqual(ligne["jours_preparation"], synthese[prenom]["jours_preparation"])
-            self.assertEqual(ligne["jours_travailles"], synthese[prenom]["jours_total_recapitulatif"])
+            self.assertEqual(ligne["jours_travailles"], synthese[prenom]["jours_travailles"])
 
         lignes_export = {ligne[0]: ligne for ligne in lignes_recapitulatif_paie(data)[1:-1]}
-        self.assertEqual(lignes_export["SIMON Jordan"][1:5], ["7", "0", "3", "10"])
+        self.assertEqual(lignes_export["SIMON Jordan"][1:5], ["7", "0", "4", "11"])
 
     def test_reunion_n_est_pas_divisee_sur_les_semaines_vides(self):
         periodes = [self.periode] + [
