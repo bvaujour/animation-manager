@@ -94,7 +94,9 @@ def api_animateurs(request):
 
         qualifications = Qualification.objects.select_related("statut").only(
             "id", "nom", "icone", "est_statut", "statut_id",
+            "couleur_mode", "couleur_personnalisee",
             "statut__id", "statut__nom", "statut__est_statut",
+            "statut__couleur_mode", "statut__couleur_personnalisee",
         )
         preferences = PreferenceCentre.objects.select_related("centre").only(
             "id",

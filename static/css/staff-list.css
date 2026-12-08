@@ -109,6 +109,19 @@ body.page-employes .animateur.staff-list-item {
   cursor: pointer;
 }
 
+body.page-employes .anim-name {
+  flex: 1 1 auto;
+}
+
+body.page-employes .anim-qualification-icons {
+  margin-left: auto;
+}
+
+body.page-employes .employees-list .animateur.staff-list-item.selected {
+  border-color: var(--color-primary) !important;
+  box-shadow: inset 4px 0 0 var(--color-primary) !important;
+}
+
 body.page-planning .animateur.staff-list-item {
   cursor: grab;
 }

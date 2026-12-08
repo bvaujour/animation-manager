@@ -147,6 +147,14 @@ class Qualification(models.Model):
         default=False,
         help_text="Statut regroupant plusieurs diplômes (ex. Diplômé).",
     )
+    couleur_mode = models.CharField(
+        max_length=16, default="defaut", db_default="defaut",
+        choices=[("defaut", "Par défaut"), ("personnalisee", "Couleur personnalisée"), ("sans", "Sans couleur")],
+    )
+    couleur_personnalisee = models.CharField(
+        max_length=7, blank=True, default="", db_default="",
+        validators=[RegexValidator(r"^#[0-9a-fA-F]{6}$", "Choisissez une couleur hexadécimale valide.")],
+    )
     statut = models.ForeignKey(
         "self",
         on_delete=models.SET_NULL,
@@ -162,6 +170,11 @@ class Qualification(models.Model):
         default="",
         help_text="Icône facultative affichée à côté des animateurs possédant ce diplôme.",
     )
+
+    def clean(self):
+        super().clean()
+        if self.couleur_mode == "personnalisee" and not self.couleur_personnalisee:
+            raise ValidationError({"couleur_personnalisee": "Choisissez une couleur personnalisée."})
 
     def save(self, *args, **kwargs):
         self.nom = self.nom.strip()

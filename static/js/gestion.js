@@ -62,6 +62,33 @@ function bouton(label, classes, onClick)
 	function mountQualifications(container, options = {})
 	{
 		let qualifications = [];
+		function champCouleurStatut(prefix, qualification = {}) {
+			const mode = qualification.couleur_mode || "defaut";
+			return `<div class="field" data-status-color>
+				<label for="${prefix}-couleur-mode">Couleur du statut</label>
+				<select id="${prefix}-couleur-mode" data-status-color-mode>
+					${[["defaut", "Par défaut"], ["personnalisee", "Couleur personnalisée"], ["sans", "Sans couleur"]].map(([value, label]) => `<option value="${value}" ${mode === value ? "selected" : ""}>${label}</option>`).join("")}
+				</select>
+				<input type="color" aria-label="Couleur personnalisée" data-status-color-value value="${escapeHtml(qualification.couleur_personnalisee || qualification.couleur_statut || '#c94f4f')}">
+			</div>`;
+		}
+		function initialiserCouleurStatut(root, typeCheckbox) {
+			const field = root.querySelector("[data-status-color]");
+			const mode = field.querySelector("[data-status-color-mode]");
+			const picker = field.querySelector("[data-status-color-value]");
+			const synchroniser = () => {
+				field.hidden = !typeCheckbox.checked;
+				picker.hidden = mode.value !== "personnalisee";
+			};
+			typeCheckbox.addEventListener("change", synchroniser);
+			mode.addEventListener("change", synchroniser);
+			synchroniser();
+			return synchroniser;
+		}
+		function lireCouleurStatut(root) {
+			const couleur_mode = root.querySelector("[data-status-color-mode]").value;
+			return { couleur_mode, couleur_personnalisee: couleur_mode === "personnalisee" ? root.querySelector("[data-status-color-value]").value : "" };
+		}
 		const qualificationIcones = [
 			["", "Aucune icône", ""],
 			["diplome", "Diplôme / qualification", "🎓"],
@@ -99,6 +126,7 @@ function bouton(label, classes, onClick)
 				</label>
 				<div class="field"><label for="qualif-categorie-parent">Statut validé par ce diplôme</label><select id="qualif-categorie-parent"></select></div>
 				<div class="field" id="qualif-icone-field"><label for="qualif-icone">Icône dans le planning</label><select id="qualif-icone">${optionsIcones()}</select></div>
+				${champCouleurStatut("qualif")}
 				<p class="form-error" id="qualif-error"></p>
 				<button class="btn btn-primary" id="qualif-submit" type="button">Ajouter</button>
 			</div>
@@ -112,6 +140,8 @@ function bouton(label, classes, onClick)
 		const iconeEl = container.querySelector("#qualif-icone");
 		const iconeField = container.querySelector("#qualif-icone-field");
 		const errorEl = container.querySelector("#qualif-error");
+		const creationForm = container.querySelector("#qualif-form");
+		const synchroniserCouleurCreation = initialiserCouleurStatut(creationForm, estCategorieEl);
 
 		function synchroniserChampsType(estStatut, parentField = null, iconField = null, iconSelect = null)
 		{
@@ -146,12 +176,14 @@ function bouton(label, classes, onClick)
 					<label class="checkbox-option"><input type="checkbox" class="edit-qualif-categorie" ${q.est_statut ? "checked" : ""}><span>C’est un statut</span></label>
 					<div class="field edit-qualif-categorie-parent-field"><label>Statut validé par ce diplôme</label><select class="edit-qualif-categorie-parent">${optionsStatuts(q.statut_id, q.id)}</select></div>
 					<div class="field edit-qualif-icone-field"><label>Icône dans le planning</label><select class="edit-qualif-icone">${optionsIcones(q.icone || "")}</select></div>
+					${champCouleurStatut(`edit-qualif-${q.id}`, q)}
 					<p class="form-error edit-error"></p>
 				</div>
 			`;
 
 			const error = row.querySelector(".edit-error");
 			const editCategorie = row.querySelector(".edit-qualif-categorie");
+			initialiserCouleurStatut(row, editCategorie);
 			const editParentField = row.querySelector(".edit-qualif-categorie-parent-field");
 			const editIconField = row.querySelector(".edit-qualif-icone-field");
 			const editIconSelect = row.querySelector(".edit-qualif-icone");
@@ -174,7 +206,7 @@ function bouton(label, classes, onClick)
 
 				apiFetch(`/api/qualifications/${escapeHtml(q.id)}/`, {
 					method: "PATCH",
-					body: JSON.stringify({ nom, selectionnable_remplissage_auto, est_statut, statut_id, icone }),
+					body: JSON.stringify({ nom, selectionnable_remplissage_auto, est_statut, statut_id, icone, ...lireCouleurStatut(row) }),
 				}).then(() =>
 				{
 					afficherToast("Qualification modifiée.");
@@ -299,7 +331,7 @@ function bouton(label, classes, onClick)
 				return;
 			}
 
-			apiFetch("/api/qualifications/", { method: "POST", body: JSON.stringify({ nom, selectionnable_remplissage_auto, est_statut, statut_id, icone }) })
+			apiFetch("/api/qualifications/", { method: "POST", body: JSON.stringify({ nom, selectionnable_remplissage_auto, est_statut, statut_id, icone, ...lireCouleurStatut(creationForm) }) })
 				.then((nouvelle) =>
 				{
 					input.value = "";
@@ -307,6 +339,8 @@ function bouton(label, classes, onClick)
 					estCategorieEl.checked = false;
 					categorieEl.value = "";
 					iconeEl.value = "";
+					creationForm.querySelector("[data-status-color-mode]").value = "defaut";
+					synchroniserCouleurCreation();
 					synchroniserChampsType(false, categorieEl.closest(".field"), iconeField, iconeEl);
 					afficherToast("Qualification ajoutée.");
 					if (options.onChange) options.onChange(nouvelle);

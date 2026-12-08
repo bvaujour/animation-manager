@@ -1,8 +1,8 @@
-"""Couleurs automatiques des salariés selon leur statut de qualification.
+"""Couleurs partagées des salariés selon leur statut de qualification.
 
-Les couleurs ne sont pas enregistrées par salarié : elles sont calculées de
-manière stable depuis le statut. Cela garantit qu'un même statut conserve la
-même couleur dans la liste du Planning, les affectations et les filtres.
+Les couleurs sont définies sur le statut, avec une valeur par défaut lorsque
+la direction ne les personnalise pas. La même référence alimente les listes
+de salariés, les affectations et les filtres.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from __future__ import annotations
 import unicodedata
 import zlib
 
-STATUS_FALLBACK_COLOR = "#64748B"
+STATUS_FALLBACK_COLOR = "#FFFFFF"
 # Teintes volontairement espacées sur le cercle chromatique. Elles restent
 # suffisamment soutenues pour produire des fonds pastel bien distincts après
 # mélange avec du blanc dans l'interface.
@@ -36,15 +36,21 @@ def couleur_pour_statut(statut) -> str:
     if statut is None:
         return STATUS_FALLBACK_COLOR
 
+    mode = getattr(statut, "couleur_mode", "defaut")
+    if mode == "sans":
+        return STATUS_FALLBACK_COLOR
+    if mode == "personnalisee" and getattr(statut, "couleur_personnalisee", ""):
+        return statut.couleur_personnalisee.upper()
+
     nom = _normaliser(getattr(statut, "nom", ""))
-    if "non diplome" in nom or "sans diplome" in nom:
-        return "#C94F4F"
+    if "non diplome" in nom or "sans diplome" in nom or "non qualifie" in nom:
+        return STATUS_FALLBACK_COLOR
     if "stagiaire" in nom:
-        return "#C98216"
+        return "#2878B5"
     if "direction" in nom or "directeur" in nom or "directrice" in nom:
         return "#7246B3"
     if "diplome" in nom:
-        return "#27866B"
+        return "#C94F4F"
 
     cle = nom or str(getattr(statut, "pk", "") or "statut")
     index = zlib.crc32(cle.encode("utf-8")) % len(STATUS_COLOR_PALETTE)

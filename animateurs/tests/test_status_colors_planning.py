@@ -12,6 +12,64 @@ from animateurs.tests.factories import creer_groupe
 
 
 class CouleursStatutsPlanningTests(ConnexionTestCase):
+    def test_couleurs_par_defaut_des_statuts_existants(self):
+        for nom, couleur in [
+            ("Diplômé", "#C94F4F"), ("Stagiaire", "#2878B5"),
+            ("Non diplômé", "#FFFFFF"), ("Non qualifié", "#FFFFFF"),
+        ]:
+            with self.subTest(nom=nom):
+                self.assertEqual(couleur_pour_statut(Qualification(nom=nom)), couleur)
+        self.assertEqual(couleur_pour_statut(None), "#FFFFFF")
+
+    def test_reglage_persistant_partage_entre_annuaire_et_planning(self):
+        url = reverse("api_qualification_detail", args=[self.statut.id])
+        for mode, personnalisee, reference in [
+            ("personnalisee", "#008040", "#008040"),
+            ("sans", "", "#FFFFFF"),
+            ("defaut", "", "#C94F4F"),
+        ]:
+            with self.subTest(mode=mode):
+                response = self.client.patch(url, data={"couleur_mode": mode, "couleur_personnalisee": personnalisee}, content_type="application/json")
+                self.assertEqual(response.status_code, 200)
+                self.statut.refresh_from_db()
+                self.assertEqual(self.statut.couleur_mode, mode)
+                self.assertEqual(self.statut.couleur_personnalisee, personnalisee)
+                self.assertEqual(self.client.get(url).json()["couleur_mode"], mode)
+                for params in [{}, {"format": "planning", "debut": "2026-07-06", "fin": "2026-07-13"}]:
+                    salarie = self.client.get(reverse("api_animateurs"), params).json()[0]
+                    self.assertEqual(salarie["couleur_statut"], reference)
+                    self.assertEqual(salarie["couleur_fond_statut"], couleur_pastel_pour_fond(reference))
+                event = self.client.get(reverse("api_planning"), {"centre_id": self.centre.id, "start": "2026-07-06", "end": "2026-07-13"}).json()[0]
+                self.assertEqual(event["backgroundColor"], couleur_pastel_pour_fond(reference))
+                self.assertEqual(event["borderColor"], reference)
+                self.centre.refresh_from_db()
+                self.assertEqual(self.centre.couleur, "#123456")
+
+    def test_creation_statut_avec_couleur_et_patch_partiel(self):
+        response = self.client.post(reverse("api_qualifications"), data={
+            "nom": "Statut personnalisé", "est_statut": True,
+            "couleur_mode": "personnalisee", "couleur_personnalisee": "#123abc",
+        }, content_type="application/json")
+        self.assertEqual(response.status_code, 201)
+        url = reverse("api_qualification_detail", args=[response.json()["id"]])
+        response = self.client.patch(url, data={"nom": "Statut renommé"}, content_type="application/json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["couleur_statut"], "#123ABC")
+        self.assertEqual(response.json()["couleur_mode"], "personnalisee")
+
+    def test_refuse_reglage_couleur_invalide_sans_modifier_le_statut(self):
+        url = reverse("api_qualification_detail", args=[self.statut.id])
+        for payload in [
+            {"couleur_mode": "inconnu"}, {"couleur_mode": "personnalisee"},
+            {"couleur_mode": "personnalisee", "couleur_personnalisee": "red"},
+            {"couleur_personnalisee": "#12"}, {"couleur_mode": None},
+        ]:
+            with self.subTest(payload=payload):
+                response = self.client.patch(url, data=payload, content_type="application/json")
+                self.assertEqual(response.status_code, 400)
+                self.statut.refresh_from_db()
+                self.assertEqual(self.statut.couleur_mode, "defaut")
+
     def setUp(self):
         self.statut = Qualification.objects.create(nom="Diplômé", est_statut=True)
         self.diplome = Qualification.objects.create(nom="BAFA", statut=self.statut, icone="diplome")

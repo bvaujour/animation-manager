@@ -1114,6 +1114,20 @@ def _diplomes_avec_statut():
     return Qualification.objects.select_related("statut")
 
 
+def _couleur_statut_depuis_payload(payload, qualification=None):
+    reglage = Qualification(
+        couleur_mode=payload.get("couleur_mode", getattr(qualification, "couleur_mode", "defaut")),
+        couleur_personnalisee=payload.get("couleur_personnalisee", getattr(qualification, "couleur_personnalisee", "")),
+    )
+    try:
+        for champ in ("couleur_mode", "couleur_personnalisee"):
+            reglage._meta.get_field(champ).clean(getattr(reglage, champ), reglage)
+        reglage.clean()
+    except ValidationError as exc:
+        raise ValueError(" ".join(exc.messages)) from exc
+    return {"couleur_mode": reglage.couleur_mode, "couleur_personnalisee": reglage.couleur_personnalisee}
+
+
 @require_http_methods(["GET", "POST"])
 def api_qualifications(request):
     """GET : liste des diplômes/statuts. POST : création."""
@@ -1127,6 +1141,7 @@ def api_qualifications(request):
         nom = payload["nom"].strip()
         selectionnable_auto = bool(payload.get("selectionnable_remplissage_auto", True))
         est_statut = bool(payload.get("est_statut", False))
+        couleur_statut = _couleur_statut_depuis_payload(payload)
         statut_id = payload.get("statut_id") or None
         icone = str(payload.get("icone", "") or "").strip()
         icones_valides = {cle for cle, _libelle in QUALIFICATION_ICON_CHOICES}
@@ -1154,6 +1169,7 @@ def api_qualifications(request):
                 est_statut=est_statut,
                 statut_id=None if est_statut else statut_id,
                 icone="" if est_statut else icone,
+                **couleur_statut,
             )
     except IntegrityError:
         return JsonResponse({"error": f"Le diplôme ou statut « {nom} » existe déjà."}, status=409)
@@ -1188,6 +1204,7 @@ def api_qualification_detail(request, qualification_id):
             )
         )
         est_statut = bool(payload.get("est_statut", qualification.est_statut))
+        couleur_statut = _couleur_statut_depuis_payload(payload, qualification)
         statut_id = payload.get("statut_id", qualification.statut_id) or None
         icone = str(payload.get("icone", qualification.icone) or "").strip()
         icones_valides = {cle for cle, _libelle in QUALIFICATION_ICON_CHOICES}
@@ -1216,6 +1233,8 @@ def api_qualification_detail(request, qualification_id):
             qualification.est_statut = est_statut
             qualification.statut_id = None if est_statut else statut_id
             qualification.icone = "" if est_statut else icone
+            qualification.couleur_mode = couleur_statut["couleur_mode"]
+            qualification.couleur_personnalisee = couleur_statut["couleur_personnalisee"]
             qualification.save(
                 update_fields=[
                     "nom",
@@ -1224,6 +1243,8 @@ def api_qualification_detail(request, qualification_id):
                     "statut",
                     "icone",
                     "cle_unique",
+                    "couleur_mode",
+                    "couleur_personnalisee",
                 ]
             )
     except IntegrityError:

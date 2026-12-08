@@ -945,6 +945,8 @@ def qualification_to_dict(qualification):
         "statut_id": qualification.statut_id,
         "statut_nom": qualification.statut.nom if qualification.statut_id else "",
         "icone": qualification.icone,
+        "couleur_mode": qualification.couleur_mode,
+        "couleur_personnalisee": qualification.couleur_personnalisee,
         "couleur_statut": couleur,
         "couleur_texte_statut": couleur_texte_pour_fond(couleur),
     }

@@ -19,6 +19,7 @@ document.addEventListener("DOMContentLoaded", () => {
     inactifsEl?.addEventListener("change", renderList);
 
     let animateurs = [];
+    let directoryReady = false;
     const selectedQualificationIds = new Set();
     const selectedCentreIds = new Set();
     let selectedDisponibilite = "";
@@ -33,6 +34,7 @@ document.addEventListener("DOMContentLoaded", () => {
     let activeDetailTab = "fiche";
 
     function fullName(a) { return `${a.prenom || ""} ${a.nom || ""}`.trim(); }
+    function listName(a) { return `${(a.nom || "").toLocaleUpperCase("fr")} ${a.prenom || ""}`.trim(); }
     function initials(a) {
         const first = String(a.prenom || "").trim().charAt(0);
         const last = String(a.nom || "").trim().charAt(0);
@@ -41,15 +43,6 @@ document.addEventListener("DOMContentLoaded", () => {
     function centreCodes(a) {
         return (a.centres_autorises || []).map((c) => c.code).join(" · ");
     }
-    function qualificationLabel(a) {
-        const ids = new Set((a.qualification_ids || []).map(Number));
-        const names = qualifications
-            .filter((qualification) => ids.has(Number(qualification.id)))
-            .map((qualification) => qualification.nom)
-            .filter(Boolean);
-        return names[0] || "Qualification non renseignée";
-    }
-
     function setStatus(message = "", error = false) {
         if (!detailEl) return;
         const el = detailEl.querySelector(".fiche-status");
@@ -59,7 +52,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     function renderList() {
-        if (!listEl || !searchEl) return;
+        if (!directoryReady || !listEl || !searchEl) return;
         const query = searchEl.value.trim().toLocaleLowerCase("fr");
         const matchesDirectoryFilter = (a) => {
             if (a.actif === false && !inactifsEl?.checked) return false;
@@ -82,13 +75,13 @@ document.addEventListener("DOMContentLoaded", () => {
             return true;
         };
         const filtered = animateurs
-            .filter((a) => fullName(a).toLocaleLowerCase("fr").includes(query))
+            .filter((a) => [fullName(a), listName(a)].some((name) => name.toLocaleLowerCase("fr").includes(query)))
             .filter(matchesDirectoryFilter)
             .sort((a, b) => {
-                const prenom = (a.prenom || "").localeCompare(b.prenom || "", "fr", { sensitivity: "base" });
-                if (prenom !== 0) return prenom;
                 const nom = (a.nom || "").localeCompare(b.nom || "", "fr", { sensitivity: "base" });
-                return nom !== 0 ? nom : Number(a.id) - Number(b.id);
+                if (nom !== 0) return nom;
+                const prenom = (a.prenom || "").localeCompare(b.prenom || "", "fr", { sensitivity: "base" });
+                return prenom !== 0 ? prenom : Number(a.id) - Number(b.id);
             });
         listEl.innerHTML = "";
         if (countEl) {
@@ -121,6 +114,7 @@ document.addEventListener("DOMContentLoaded", () => {
             button.className = `animateur staff-list-item ${Number(a.id) === Number(selectedId) ? "selected" : ""}`;
             const couleurStatut = a.couleur_statut || a.couleur || "#718096";
             button.style.setProperty("--animateur-color", couleurStatut);
+            button.style.setProperty("--animateur-background", a.couleur_fond_statut || "var(--color-surface)");
             button.dataset.animateurId = a.id;
             button.setAttribute("role", "option");
             button.setAttribute("aria-selected", Number(a.id) === Number(selectedId) ? "true" : "false");
@@ -130,6 +124,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
             const ligneNom = document.createElement("span");
             ligneNom.className = "anim-name-row";
+
+            const nom = document.createElement("span");
+            nom.className = "anim-name";
+            nom.textContent = listName(a);
+            nom.title = listName(a);
+            ligneNom.appendChild(nom);
 
             const iconesUniques = new Map();
             (a.qualification_icones || []).forEach((qualification) => {
@@ -151,15 +151,11 @@ document.addEventListener("DOMContentLoaded", () => {
                 ligneNom.appendChild(icones);
             }
 
-            const nom = document.createElement("span");
-            nom.className = "anim-name";
-            nom.textContent = fullName(a);
-            ligneNom.appendChild(nom);
             contenu.appendChild(ligneNom);
 
             const details = document.createElement("span");
             details.className = "anim-details";
-            const statutNom = a.statut_principal?.nom || qualificationLabel(a) || "Sans statut";
+            const statutNom = a.statut_principal?.nom || "Statut non renseigné";
             const centre = a.centre_prefere?.code || centreCodes(a) || "";
             details.textContent = [statutNom, centre].filter(Boolean).join(" · ");
             contenu.appendChild(details);
@@ -536,8 +532,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
         if (isNew) {
             detailEl.querySelector("#fiche-cancel").addEventListener("click", () => {
-                const fallback = animateurs.find((item) => Number(item.id) === Number(previousSelectedId)) || animateurs[0];
-                if (fallback) selectAnimateur(fallback.id); else showEmpty();
+                const fallback = animateurs.find((item) => Number(item.id) === Number(previousSelectedId));
+                if (fallback) selectAnimateur(fallback.id);
+                else { mettreAJourUrl(); showEmpty(); }
             });
         } else {
             detailEl.querySelector("#fiche-toggle-active").addEventListener("click", async () => {
@@ -938,9 +935,11 @@ document.addEventListener("DOMContentLoaded", () => {
             await apiFetch(`/api/animateurs/${a.id}/`, { method: "DELETE" });
             animateurs = animateurs.filter((item) => Number(item.id) !== Number(a.id));
             afficherToast("Salarié supprimé.");
-            const suivant = animateurs[0] || null;
-            if (suivant) selectAnimateur(suivant.id);
-            else { selectedId = null; mettreAJourUrl(); renderList(); showEmpty(); }
+            selectedId = null;
+            previousSelectedId = null;
+            mettreAJourUrl();
+            renderList();
+            showEmpty();
         } catch (err) { setStatus(erreurMessage(err, "Suppression impossible."), true); }
     }
 
@@ -1046,7 +1045,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     function showEmpty() {
         if (!detailEl) return;
-        detailEl.innerHTML = '<div class="evenement-empty"><strong>Sélectionnez un salarié</strong><p>Sa fiche complète apparaîtra ici.</p></div>';
+        detailEl.innerHTML = '<div class="evenement-empty"><strong>Sélectionnez un salarié pour afficher sa fiche.</strong></div>';
     }
 
     function mettreAJourUrl(id = null, nouveau = false) {
@@ -1094,7 +1093,12 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     async function init() {
+        directoryReady = false;
+        if (countEl) countEl.textContent = "Chargement…";
+        if (addBtn) addBtn.disabled = true;
+        if (searchEl) searchEl.disabled = true;
         if (listEl) listEl.innerHTML = '<p class="empty-note">Chargement des salariés…</p>';
+        showEmpty();
         try {
             const [animateursCharges, qualificationsChargees, centresCharges, typesContratsCharges] = await Promise.all([
                 loadAnimateurs(),
@@ -1109,34 +1113,38 @@ document.addEventListener("DOMContentLoaded", () => {
             statuts = qualificationsChargees.filter((qualification) => qualification.est_statut);
             qualifications = qualificationsChargees.filter((qualification) => !qualification.est_statut);
             centres = centresCharges;
+            directoryReady = true;
+            if (addBtn) addBtn.disabled = false;
+            if (searchEl) searchEl.disabled = false;
             renderDirectoryFilters();
 
             if (creationMode) {
-                previousSelectedId = animateursCharges[0]?.id || null;
                 selectedId = null;
                 renderList();
                 renderFiche(blankAnimateur(), true);
                 return;
             }
 
-            const employee = animateursCharges.find((item) => Number(item.id) === Number(requestedId)) || animateursCharges.find((item) => item.actif !== false);
+            const employee = animateursCharges.find((item) => Number(item.id) === Number(requestedId));
             if (employee?.actif === false && inactifsEl) inactifsEl.checked = true;
             if (!employee) {
                 renderList();
                 showEmpty();
                 return;
             }
-            selectedId = employee.id;
-            previousSelectedId = employee.id;
-            mettreAJourUrl(employee.id);
-            renderList();
-            await chargerHistoriqueStatuts(employee);
-            renderList();
-            renderFiche(employee);
-            afficherSectionDemandee();
-        } catch (err) {
-            if (listEl) listEl.innerHTML = `<p class="empty-note">${escapeHtml(erreurMessage(err, "Chargement impossible."))}</p>`;
-            detailEl.innerHTML = `<div class="evenement-empty"><strong>Chargement impossible</strong><p>${escapeHtml(erreurMessage(err, "Erreur inconnue"))}</p></div>`;
+            await selectAnimateur(employee.id);
+        } catch {
+            directoryReady = false;
+            if (addBtn) addBtn.disabled = true;
+            if (searchEl) searchEl.disabled = true;
+            if (countEl) countEl.textContent = "Chargement impossible";
+            if (listEl) listEl.innerHTML = '<p class="empty-note">Impossible de charger les salariés.</p>';
+            // Une réponse HTML de Django peut contenir le rapport technique complet.
+            // L'interface présente uniquement ce message, jamais le corps de l'erreur.
+            if (detailEl) {
+                detailEl.innerHTML = '<div class="evenement-empty"><strong>Chargement impossible</strong><p>Impossible de charger l’équipe. Réessayez dans un instant.</p><button type="button" class="btn btn-primary" id="employees-retry">Réessayer</button></div>';
+                detailEl.querySelector("#employees-retry").addEventListener("click", init);
+            }
         }
     }
 

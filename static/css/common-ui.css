@@ -472,4 +472,5 @@ body.page-planning .planning-page-header{margin:7px 7px 6px!important}
   color:var(--color-text)!important;
 }
 .staff-list-item:hover{border-color:var(--color-primary)!important;background:var(--color-surface-sunken)!important}
+.animateur.staff-list-item{background:var(--animateur-background,var(--color-surface))!important}
 .staff-list-item.active,.staff-list-item.selected{border-color:var(--color-primary)!important;box-shadow:inset 3px 0 0 var(--color-primary)!important}

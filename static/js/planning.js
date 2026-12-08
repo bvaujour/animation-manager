@@ -3131,6 +3131,8 @@ function libelleDate(dateStr)
 		const couleurStatut = animateur.couleur_statut || "#718096";
 		div.dataset.couleur = couleurStatut;
 		div.style.setProperty("--animateur-color", couleurStatut);
+		div.style.setProperty("--animateur-background", animateur.couleur_fond_statut || "var(--color-surface)");
+		div.dataset.couleurFond = animateur.couleur_fond_statut || "#FFFFFF";
 		div.style.setProperty("--animateur-text", animateur.couleur_texte_statut || ColorUtils.texteLisible(couleurStatut));
 
 		const contenu = document.createElement("span");
@@ -3746,7 +3748,7 @@ function libelleDate(dateStr)
 			return {
 				title: eventEl.querySelector(".anim-name").textContent,
 				allDay: true,
-				backgroundColor: eventEl.dataset.couleur || undefined,
+				backgroundColor: eventEl.dataset.couleurFond || undefined,
 				borderColor: eventEl.dataset.couleur || undefined,
 				textColor: "#ffffff",
 				extendedProps: {

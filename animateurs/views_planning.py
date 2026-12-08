@@ -180,7 +180,9 @@ def api_planning(request):
 
     qualifications_statuts = Qualification.objects.select_related("statut").only(
         "id", "nom", "icone", "est_statut", "statut_id",
+        "couleur_mode", "couleur_personnalisee",
         "statut__id", "statut__nom", "statut__est_statut",
+        "statut__couleur_mode", "statut__couleur_personnalisee",
     )
     affectations = (
         Affectation.objects.select_related("animateur", "centre", "evenement", "evenement__groupe", "type_accueil", "modalite_periscolaire")

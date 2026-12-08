@@ -6,7 +6,9 @@ from decimal import Decimal
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
@@ -214,6 +216,65 @@ class HistoriqueStatutApiTests(ConnexionTestCase):
         self.stagiaire = Qualification.objects.create(nom="Stagiaire", est_statut=True)
         self.diplome = Qualification.objects.create(nom="Diplômé", est_statut=True)
         self.url = reverse("api_historique_statuts", args=[self.animateur.id])
+
+    def test_consultation_resout_le_statut_sans_reecrire_les_liaisons(self):
+        aujourd_hui = timezone.localdate()
+        courant = HistoriqueStatutAnimateur.objects.create(
+            animateur=self.animateur, statut=self.diplome, date_effet=aujourd_hui,
+        )
+        futur = HistoriqueStatutAnimateur.objects.create(
+            animateur=self.animateur, statut=self.stagiaire,
+            date_effet=aujourd_hui + datetime.timedelta(days=1),
+        )
+        psc1 = Qualification.objects.create(nom="PSC1 consultation")
+        liaisons = Animateur.qualifications.through.objects.filter(animateur=self.animateur)
+        for statut_enregistre in (self.stagiaire, self.diplome):
+            with self.subTest(statut_enregistre=statut_enregistre.nom):
+                # Couvre une liaison ancienne et une liaison deja a jour.
+                self.animateur.qualifications.set([statut_enregistre, psc1])
+                avant = list(liaisons.order_by("pk").values())
+                historique_avant = list(self.animateur.historique_statuts.values())
+                liste = self.client.get(reverse("api_animateurs"), {"include_affectations": "1"})
+                self.assertEqual(liste.status_code, 200)
+                fiche = next(item for item in liste.json() if item["id"] == self.animateur.id)
+                self.assertEqual(fiche["statut_principal"]["id"], self.diplome.id)
+                with CaptureQueriesContext(connection) as requetes:
+                    for _ in range(2):
+                        lecture = self.client.get(self.url)
+                        self.assertEqual(lecture.status_code, 200)
+                        self.assertEqual([item["id"] for item in lecture.json()], [futur.id, courant.id])
+                        applicable = next(item for item in lecture.json() if item["date_effet"] <= aujourd_hui.isoformat())
+                        self.assertEqual(applicable["statut_id"], self.diplome.id)
+                ecritures = [q["sql"] for q in requetes if q["sql"].lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE", "REPLACE"))]
+                self.assertEqual(ecritures, [])
+                # Inclure les PK detecte aussi la suppression/recreation du meme lien.
+                self.assertEqual(list(liaisons.order_by("pk").values()), avant)
+                self.assertEqual(list(self.animateur.historique_statuts.values()), historique_avant)
+
+    def test_modifications_explicites_synchronisent_toujours_le_statut(self):
+        aujourd_hui = timezone.localdate()
+        psc1 = Qualification.objects.create(nom="PSC1 modifications")
+        self.animateur.qualifications.add(psc1)
+        HistoriqueStatutAnimateur.objects.create(
+            animateur=self.animateur, statut=self.stagiaire,
+            date_effet=aujourd_hui - datetime.timedelta(days=1),
+        )
+        creation = self.client.post(self.url, data=json.dumps({
+            "statut_id": self.diplome.id, "date_effet": aujourd_hui.isoformat(),
+        }), content_type="application/json")
+        self.assertEqual(creation.status_code, 201)
+        self.assertSetEqual(set(self.animateur.qualifications.all()), {psc1, self.diplome})
+        detail_url = reverse("api_historique_statut_detail", args=[self.animateur.id, creation.json()["id"]])
+        # Simule une liaison devenue obsolete avant la modification volontaire.
+        self.animateur.qualifications.set([psc1, self.stagiaire])
+        modification = self.client.patch(detail_url, data=json.dumps({
+            "statut_id": self.diplome.id, "date_effet": aujourd_hui.isoformat(),
+            "commentaire": "Correction volontaire",
+        }), content_type="application/json")
+        self.assertEqual(modification.status_code, 200)
+        self.assertSetEqual(set(self.animateur.qualifications.all()), {psc1, self.diplome})
+        self.assertEqual(self.client.delete(detail_url).status_code, 200)
+        self.assertSetEqual(set(self.animateur.qualifications.all()), {psc1, self.stagiaire})
 
     def test_creation_modification_lecture_et_suppression(self):
         creation = self.client.post(self.url, data=json.dumps({

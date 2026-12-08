@@ -11,7 +11,6 @@ from django.views.decorators.http import require_http_methods
 
 from .models import Animateur, HistoriqueStatutAnimateur, Qualification
 from .services.serializers import historique_statut_to_dict
-from .services.statuts import synchroniser_statut_actuel
 
 
 def _message_validation(exc):
@@ -38,7 +37,8 @@ def _appliquer(entree, donnees):
 def api_historique_statuts(request, animateur_id):
     animateur = get_object_or_404(Animateur, pk=animateur_id)
     if request.method == "GET":
-        synchroniser_statut_actuel(animateur)
+        # La fiche résout le statut daté ; seule une modification de
+        # l'historique doit synchroniser la liaison, via les signaux.
         entrees = animateur.historique_statuts.select_related("statut")
         return JsonResponse([historique_statut_to_dict(item) for item in entrees], safe=False)
     try:
